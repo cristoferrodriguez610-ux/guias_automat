@@ -1,0 +1,15 @@
+# Dependencias de Node.js
+node_modules/
+
+# Archivo con claves secretas reales
+.env
+
+# Datos locales con usuarios, hashes y guías
+usuarios.json
+guias.json
+
+# Almacenamiento privado de capturas y PDFs por usuario
+storage/
+public/capturas/
+public/guias/
+chrome-perfil/

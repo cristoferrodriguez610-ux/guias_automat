@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#1d4ed8" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Guías" />
+  <title>Guías autónomas</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- PANTALLA 1: LOGIN PERSONAL (Usuario + Contraseña) -->
+  <main id="vista-login" class="login-contenedor">
+    <section class="login-tarjeta">
+      <div class="login-logo" aria-hidden="true">📦</div>
+      <h1>Guías autónomas</h1>
+      <p class="login-subtitulo">Acceso privado por usuario · Honduras</p>
+
+      <form id="form-login" class="login-form">
+        <div class="campo-grupo">
+          <label for="input-username">Usuario</label>
+          <input
+            id="input-username"
+            type="text"
+            placeholder="Tu usuario asignado"
+            autocomplete="username"
+            required
+          />
+        </div>
+
+        <div class="campo-grupo">
+          <label for="input-password">Contraseña</label>
+          <input
+            id="input-password"
+            type="password"
+            placeholder="Tu contraseña"
+            autocomplete="current-password"
+            required
+          />
+        </div>
+
+        <p id="login-error" class="texto-error oculto" role="alert"></p>
+        <button id="btn-login" type="submit" class="btn btn-primario btn-ancho">
+          Entrar
+        </button>
+      </form>
+    </section>
+  </main>
+
+  <!-- PANTALLA 2: SELECCIÓN DE EMPRESA Y CREDENCIALES DEL PORTAL -->
+  <main id="vista-portal" class="login-contenedor oculto">
+    <section class="login-tarjeta portal-tarjeta">
+      <div class="portal-header">
+        <div>
+          <h1>¿Con qué empresa harás envíos?</h1>
+          <p id="portal-saludo-usuario" class="login-subtitulo">
+            Ingresa las credenciales de tu propio portal para esta sesión.
+          </p>
+        </div>
+        <button id="btn-portal-salir" type="button" class="btn-link-salir">Salir</button>
+      </div>
+
+      <div class="selector-empresas" role="radiogroup" aria-label="Empresas de envío">
+        <button type="button" class="empresa-opcion" data-empresa="cargo_expreso">
+          <strong>Cargo Expreso</strong>
+          <span class="empresa-tag empresa-tag-activa">Automatización activa</span>
+        </button>
+        <button type="button" class="empresa-opcion" data-empresa="forza">
+          <strong>Forza</strong>
+          <span class="empresa-tag">Simulación local</span>
+        </button>
+      </div>
+
+      <form id="form-portal" class="login-form oculto">
+        <div id="bloque-credenciales-cargo">
+          <div class="campo-grupo">
+            <label for="portal-usuario">Correo electrónico de tu Cargo Expreso</label>
+            <input
+              id="portal-usuario"
+              type="email"
+              placeholder="correo@ejemplo.com"
+              autocomplete="username"
+            />
+          </div>
+
+          <div class="campo-grupo">
+            <label for="portal-clave">Contraseña de tu Cargo Expreso</label>
+            <input
+              id="portal-clave"
+              type="password"
+              placeholder="Tu contraseña del portal"
+              autocomplete="current-password"
+            />
+          </div>
+
+          <div class="campo-grupo">
+            <label for="portal-remitente">Nombre exacto de tu Remitente Favorito</label>
+            <input
+              id="portal-remitente"
+              type="text"
+              placeholder="Ej. Bayron Daniel elis valladares"
+            />
+          </div>
+
+          <label class="check-modo-prueba">
+            <input id="portal-modo-prueba" type="checkbox" checked />
+            <span>
+              <strong>Modo de prueba</strong> (llena todo y toma captura sin presionar "Generar Envío")
+            </span>
+          </label>
+        </div>
+
+        <div id="bloque-info-forza" class="aviso-forza oculto">
+          Forza todavía está en modo simulación (Fase 1). Al confirmar se guardará localmente en
+          tu historial privado sin abrir el portal web.
+        </div>
+
+        <p id="portal-error" class="texto-error oculto" role="alert"></p>
+
+        <button id="btn-portal-continuar" type="submit" class="btn btn-primario btn-ancho">
+          Continuar al chat
+        </button>
+      </form>
+
+      <!-- Acceso rápido al panel de usuarios si el que inició sesión es admin -->
+      <button id="btn-portal-ir-admin" type="button" class="btn btn-secundario btn-ancho oculto" style="margin-top: 12px;">
+        Gestionar usuarios (Admin)
+      </button>
+    </section>
+  </main>
+
+  <!-- PANTALLA 3: APLICACIÓN PRINCIPAL (CHAT + HISTORIAL + USUARIOS ADMIN) -->
+  <div id="vista-app" class="app-shell oculto">
+    <header class="topbar">
+      <div class="topbar-marca">
+        <span class="topbar-icono" aria-hidden="true">📦</span>
+        <div>
+          <h1 class="topbar-titulo">Guías autónomas</h1>
+          <span id="topbar-estado-portal" class="topbar-sub">Cargando...</span>
+        </div>
+      </div>
+
+      <div class="topbar-acciones">
+        <button id="btn-cambiar-empresa" type="button" class="btn-chip" title="Cambiar empresa o credenciales">
+          Empresa
+        </button>
+        <button id="btn-nuevo-envio" type="button" class="btn-chip" title="Limpiar chat actual">
+          Nuevo
+        </button>
+        <button id="btn-salir" type="button" class="btn-chip btn-chip-peligro" title="Cerrar sesión">
+          Salir
+        </button>
+      </div>
+    </header>
+
+    <!-- Sección Chat -->
+    <section id="pantalla-chat" class="pantalla-chat">
+      <div id="lista-mensajes" class="lista-mensajes" aria-live="polite"></div>
+
+      <form id="form-chat" class="chat-barra-entrada">
+        <textarea
+          id="input-mensaje"
+          rows="1"
+          placeholder="Escribe o pega los datos del envío..."
+          required
+        ></textarea>
+        <button id="btn-enviar" type="submit" class="btn-enviar" aria-label="Enviar mensaje">
+          Enviar
+        </button>
+      </form>
+    </section>
+
+    <!-- Sección Historial -->
+    <section id="pantalla-historial" class="pantalla-historial oculto">
+      <div class="historial-cabecera">
+        <h2>Mi historial de guías</h2>
+        <button id="btn-recargar-historial" type="button" class="btn-chip">
+          Actualizar
+        </button>
+      </div>
+      <div id="lista-historial" class="lista-historial"></div>
+    </section>
+
+    <!-- Sección Usuarios (Solo visible para el administrador) -->
+    <section id="pantalla-admin" class="pantalla-historial oculto">
+      <div class="historial-cabecera">
+        <h2>Credenciales de usuarios</h2>
+        <button id="btn-recargar-usuarios" type="button" class="btn-chip">
+          Actualizar
+        </button>
+      </div>
+
+      <form id="form-crear-usuario" class="tarjeta-admin">
+        <h3>Crear nueva credencial</h3>
+        <div class="dos-columnas">
+          <div class="campo-editar">
+            <label for="admin-nuevo-user">Usuario (sin espacios)</label>
+            <input id="admin-nuevo-user" type="text" placeholder="ej. maria" required />
+          </div>
+          <div class="campo-editar">
+            <label for="admin-nuevo-nombre">Nombre</label>
+            <input id="admin-nuevo-nombre" type="text" placeholder="ej. María López" required />
+          </div>
+        </div>
+        <div class="dos-columnas">
+          <div class="campo-editar">
+            <label for="admin-nuevo-pass">Contraseña (mín. 6)</label>
+            <input id="admin-nuevo-pass" type="text" placeholder="Clave inicial" minlength="6" required />
+          </div>
+          <div class="campo-editar">
+            <label for="admin-nuevo-rol">Rol</label>
+            <select id="admin-nuevo-rol">
+              <option value="usuario">Usuario normal</option>
+              <option value="admin">Administrador</option>
+            </select>
+          </div>
+        </div>
+        <p id="admin-error" class="texto-error oculto"></p>
+        <p id="admin-exito" class="texto-exito oculto"></p>
+        <button type="submit" class="btn btn-primario btn-ancho">Crear usuario</button>
+      </form>
+
+      <div id="lista-usuarios" class="lista-historial"></div>
+    </section>
+
+    <!-- Navegación inferior -->
+    <nav class="nav-inferior" aria-label="Navegación principal">
+      <button id="tab-chat" type="button" class="nav-tab activo">
+        <span class="nav-icono" aria-hidden="true">💬</span>
+        <span>Chat</span>
+      </button>
+      <button id="tab-historial" type="button" class="nav-tab">
+        <span class="nav-icono" aria-hidden="true">📋</span>
+        <span>Historial <span id="contador-guias" class="contador-badge">0</span></span>
+      </button>
+      <button id="tab-admin" type="button" class="nav-tab oculto">
+        <span class="nav-icono" aria-hidden="true">🔐</span>
+        <span>Usuarios</span>
+      </button>
+    </nav>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

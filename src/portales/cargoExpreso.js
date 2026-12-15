@@ -1,0 +1,732 @@
+/**
+ * Módulo de automatización con Playwright para el portal de Cargo Expreso (Honduras).
+ *
+ * URL oficial: https://portal.cargo-expreso.com/
+ *
+ * Aislamiento y seguridad multi-usuario:
+ * - Cada usuario de la app tiene su propio BrowserContext aislado en Playwright
+ *   (cookies, sesión del portal y bloqueo independientes).
+ * - Las capturas y los PDFs descargados se guardan en carpetas privadas por usuario
+ *   fuera de /public (storage/capturas/<usuario>/ y storage/guias/<usuario>/),
+ *   y solo se sirven mediante rutas protegidas por sesión.
+ * - Las sesiones inactivas se cierran automáticamente tras 15 minutos, y de inmediato al cerrar sesión.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const { chromium } = require('playwright');
+
+const URL_PORTAL = 'https://portal.cargo-expreso.com/';
+const DIR_STORAGE = path.join(__dirname, '..', '..', 'storage');
+const DIR_CAPTURAS_BASE = path.join(DIR_STORAGE, 'capturas');
+const DIR_GUIAS_BASE = path.join(DIR_STORAGE, 'guias');
+const TIEMPO_INACTIVIDAD_MS = 15 * 60 * 1000; // 15 minutos
+
+// Un solo proceso Chromium compartido, pero con BrowserContext 100% aislado por usuario
+let browserCompartido = null;
+const sesionesPorUsuario = new Map();
+
+function asegurarCarpeta(ruta) {
+  if (!fs.existsSync(ruta)) {
+    fs.mkdirSync(ruta, { recursive: true });
+  }
+}
+
+function limpiarOwnerKey(ownerKey) {
+  const limpio = String(ownerKey || 'anonimo')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '');
+  return limpio || 'anonimo';
+}
+
+function limpiarMensajeError(mensaje) {
+  return String(mensaje || 'Error inesperado en Cargo Expreso.')
+    .replace(/\x1b\[[0-9;]*m/g, '')
+    .trim();
+}
+
+function normalizarTextoComparacion(texto) {
+  return String(texto || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+function convertirKgALibras(pesoKg) {
+  const num = Number(pesoKg);
+  if (!Number.isFinite(num) || num <= 1) return 1;
+  return Math.max(1, Math.ceil(num * 2.20462));
+}
+
+function limpiarTelefono8Digitos(telefono) {
+  let digitos = String(telefono || '').replace(/\D/g, '');
+  if (digitos.length === 11 && digitos.startsWith('504')) {
+    digitos = digitos.slice(3);
+  }
+  return digitos;
+}
+
+function detectarExtensionArchivo(rutaTemporal) {
+  try {
+    const fd = fs.openSync(rutaTemporal, 'r');
+    const cabecera = Buffer.alloc(8);
+    fs.readSync(fd, cabecera, 0, 8, 0);
+    fs.closeSync(fd);
+
+    if (cabecera.slice(0, 4).toString('ascii') === '%PDF') return '.pdf';
+    if (
+      cabecera[0] === 0x89 &&
+      cabecera[1] === 0x50 &&
+      cabecera[2] === 0x4e &&
+      cabecera[3] === 0x47
+    ) {
+      return '.png';
+    }
+    if (cabecera[0] === 0xff && cabecera[1] === 0xd8 && cabecera[2] === 0xff) {
+      return '.jpg';
+    }
+  } catch (_) {
+    // Usar .pdf por defecto
+  }
+  return '.pdf';
+}
+
+async function guardarCapturaPrivada(page, ownerKey, prefijo) {
+  const carpetaUsuario = path.join(DIR_CAPTURAS_BASE, limpiarOwnerKey(ownerKey));
+  asegurarCarpeta(carpetaUsuario);
+  const nombreArchivo = `${prefijo}-${Date.now()}.png`;
+  const rutaCompleta = path.join(carpetaUsuario, nombreArchivo);
+  await page.screenshot({ path: rutaCompleta, fullPage: true });
+  return `/api/archivos/capturas/${nombreArchivo}`;
+}
+
+async function obtenerBrowserCompartido() {
+  if (browserCompartido && browserCompartido.isConnected()) {
+    return browserCompartido;
+  }
+  browserCompartido = await chromium.launch({
+    headless: String(process.env.PLAYWRIGHT_HEADLESS ?? 'true').toLowerCase() !== 'false',
+  });
+  return browserCompartido;
+}
+
+function programarLimpiezaInactividad(ownerKey) {
+  const sesion = sesionesPorUsuario.get(ownerKey);
+  if (!sesion) return;
+  if (sesion.timerInactividad) {
+    clearTimeout(sesion.timerInactividad);
+  }
+  sesion.timerInactividad = setTimeout(() => {
+    cerrarSesionUsuario(ownerKey).catch(() => {});
+  }, TIEMPO_INACTIVIDAD_MS);
+}
+
+/**
+ * Cierra únicamente el BrowserContext aislado de un usuario específico.
+ */
+async function cerrarSesionUsuario(ownerKey) {
+  const key = limpiarOwnerKey(ownerKey);
+  const sesion = sesionesPorUsuario.get(key);
+  if (!sesion) return;
+
+  if (sesion.timerInactividad) {
+    clearTimeout(sesion.timerInactividad);
+  }
+  sesionesPorUsuario.delete(key);
+
+  try {
+    if (sesion.context) {
+      await sesion.context.close();
+    }
+  } catch (_) {
+    // Ignorar errores al cerrar
+  }
+}
+
+/**
+ * Obtiene o crea una página autenticada EXCLUSIVA para `ownerKey` con sus credenciales del portal.
+ */
+async function obtenerPaginaAutenticada(ownerKey, usuarioPortal, clavePortal) {
+  const key = limpiarOwnerKey(ownerKey);
+  const existente = sesionesPorUsuario.get(key);
+
+  if (existente && existente.promesaLogin && existente.usuarioPortal === usuarioPortal) {
+    return existente.promesaLogin;
+  }
+
+  const contextoValido =
+    existente &&
+    existente.context &&
+    existente.page &&
+    !existente.page.isClosed() &&
+    existente.usuarioPortal === usuarioPortal &&
+    browserCompartido &&
+    browserCompartido.isConnected();
+
+  if (contextoValido) {
+    const page = existente.page;
+    programarLimpiezaInactividad(key);
+
+    const btnNuevoEnvio = page.getByRole('button', { name: 'Nuevo Envio' });
+    if (await btnNuevoEnvio.isVisible().catch(() => false)) {
+      return page;
+    }
+
+    const menuPrincipal = page.getByText('PRINCIPAL', { exact: true }).first();
+    if (await menuPrincipal.isVisible().catch(() => false)) {
+      await menuPrincipal.click();
+      const cargoRapido = await btnNuevoEnvio
+        .waitFor({ state: 'visible', timeout: 8000 })
+        .then(() => true)
+        .catch(() => false);
+      if (cargoRapido) {
+        return page;
+      }
+    }
+
+    try {
+      await page.goto(URL_PORTAL, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      const inputCorreo = page.getByRole('textbox', { name: 'correo electrónico' });
+      await Promise.race([
+        btnNuevoEnvio.waitFor({ state: 'visible', timeout: 45000 }),
+        inputCorreo.waitFor({ state: 'visible', timeout: 45000 }),
+      ]);
+
+      if (await btnNuevoEnvio.isVisible()) {
+        return page;
+      }
+
+      await inputCorreo.fill(usuarioPortal);
+      await page.getByRole('textbox', { name: 'contraseña' }).fill(clavePortal);
+      await page.getByRole('button', { name: 'Comenzar' }).click();
+      await btnNuevoEnvio.waitFor({ state: 'visible', timeout: 35000 });
+      return page;
+    } catch (_) {
+      await cerrarSesionUsuario(key);
+    }
+  } else if (existente) {
+    await cerrarSesionUsuario(key);
+  }
+
+  const estadoNuevo = {
+    context: null,
+    page: null,
+    usuarioPortal,
+    procesando: false,
+    promesaLogin: null,
+    timerInactividad: null,
+  };
+
+  const promesa = (async () => {
+    const browser = await obtenerBrowserCompartido();
+    const context = await browser.newContext({
+      acceptDownloads: true,
+      viewport: { width: 1280, height: 900 },
+    });
+
+    const page = await context.newPage();
+    page.setDefaultTimeout(25000);
+
+    try {
+      await page.goto(URL_PORTAL, { waitUntil: 'domcontentloaded', timeout: 45000 });
+
+      const inputCorreo = page.getByRole('textbox', { name: 'correo electrónico' });
+      await inputCorreo.waitFor({ state: 'visible', timeout: 45000 });
+      await inputCorreo.fill(usuarioPortal);
+      await page.getByRole('textbox', { name: 'contraseña' }).fill(clavePortal);
+      await page.getByRole('button', { name: 'Comenzar' }).click();
+
+      const btnNuevoEnvio = page.getByRole('button', { name: 'Nuevo Envio' });
+      try {
+        await btnNuevoEnvio.waitFor({ state: 'visible', timeout: 35000 });
+      } catch (err) {
+        throw new Error(
+          'No se pudo iniciar sesión en Cargo Expreso. Verifica que tu correo y contraseña sean correctos.'
+        );
+      }
+
+      estadoNuevo.context = context;
+      estadoNuevo.page = page;
+      programarLimpiezaInactividad(key);
+      return page;
+    } catch (error) {
+      let captura = null;
+      try {
+        captura = await guardarCapturaPrivada(page, key, 'error-login-cargo');
+      } catch (_) {}
+      await context.close().catch(() => {});
+      sesionesPorUsuario.delete(key);
+      const errFinal = new Error(limpiarMensajeError(error.message));
+      errFinal.captura = captura;
+      throw errFinal;
+    }
+  })();
+
+  estadoNuevo.promesaLogin = promesa;
+  sesionesPorUsuario.set(key, estadoNuevo);
+
+  try {
+    return await promesa;
+  } finally {
+    if (estadoNuevo.promesaLogin === promesa) {
+      estadoNuevo.promesaLogin = null;
+    }
+  }
+}
+
+/**
+ * Pre-calienta la sesión aislada de un usuario en segundo plano.
+ */
+function precalentarSesion(ownerKey, usuarioPortal, clavePortal) {
+  if (!ownerKey || !usuarioPortal || !clavePortal) return;
+  const key = limpiarOwnerKey(ownerKey);
+  console.log(`[Cargo Expreso][${key}] Pre-calentando sesión aislada en segundo plano...`);
+  obtenerPaginaAutenticada(key, usuarioPortal, clavePortal)
+    .then(() => {
+      console.log(`[Cargo Expreso][${key}] Sesión lista para crear guías rápido.`);
+    })
+    .catch((err) => {
+      console.warn(`[Cargo Expreso][${key}] Pre-calentamiento falló:`, err.message);
+    });
+}
+
+async function centrarElemento(locator) {
+  await locator.waitFor({ state: 'attached', timeout: 15000 });
+  await locator.evaluate((el) => {
+    el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' });
+  });
+}
+
+async function llenarCampoOj(locator, valor) {
+  const texto = String(valor);
+  await centrarElemento(locator);
+  await locator.waitFor({ state: 'visible', timeout: 15000 });
+  await locator.click({ force: true });
+  await locator.fill(texto, { force: true });
+
+  const actual = await locator.inputValue().catch(() => '');
+  if (!actual || !actual.trim()) {
+    await locator.click({ force: true });
+    await locator.pressSequentially(texto, { delay: 20 });
+  }
+
+  await locator.press('Tab').catch(() => {});
+}
+
+// Los 18 departamentos oficiales de Honduras (sin tildes)
+const DEPARTAMENTOS_HONDURAS = [
+  'francisco morazan',
+  'islas de la bahia',
+  'gracias a dios',
+  'santa barbara',
+  'el paraiso',
+  'atlantida',
+  'choluteca',
+  'comayagua',
+  'ocotepeque',
+  'intibuca',
+  'cortes',
+  'copan',
+  'colon',
+  'la paz',
+  'lempira',
+  'olancho',
+  'valle',
+  'yoro',
+];
+
+function separarMunicipioYDepartamento(ciudad) {
+  const textoOriginal = String(ciudad || '').trim();
+  if (!textoOriginal) return { municipio: '', departamento: '' };
+
+  if (textoOriginal.includes(',')) {
+    const partes = textoOriginal
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    return {
+      municipio: partes[0] || textoOriginal,
+      departamento: normalizarTextoComparacion(partes.slice(1).join(' ')),
+    };
+  }
+
+  const norm = normalizarTextoComparacion(textoOriginal);
+  for (const depto of DEPARTAMENTOS_HONDURAS) {
+    if (norm.endsWith(` ${depto}`)) {
+      const municipioLimpio = textoOriginal.slice(0, textoOriginal.length - depto.length).trim();
+      if (municipioLimpio) {
+        return { municipio: municipioLimpio, departamento: depto };
+      }
+    }
+  }
+
+  return { municipio: textoOriginal, departamento: '' };
+}
+
+async function seleccionarPobladoOracleJet(page, ciudad) {
+  const contenedorPoblado = page.locator('#pobladoDestinatarioId');
+  await centrarElemento(contenedorPoblado);
+
+  const inputFiltro = page.locator('[id="oj-searchselect-filter-pobladoDestinatarioId|input"]');
+
+  const flechaDesplegable = contenedorPoblado
+    .locator('.oj-searchselect-arrow, .oj-searchselect-open-icon')
+    .first();
+  if (await flechaDesplegable.isVisible().catch(() => false)) {
+    await flechaDesplegable.click({ force: true });
+  } else {
+    await page.locator('[id="pobladoDestinatarioId|input"]').click({ force: true });
+  }
+
+  const filtroVisible = await inputFiltro
+    .waitFor({ state: 'visible', timeout: 3000 })
+    .then(() => true)
+    .catch(() => false);
+
+  if (!filtroVisible) {
+    await page.locator('[id="pobladoDestinatarioId|input"]').click({ force: true });
+    await inputFiltro.waitFor({ state: 'visible', timeout: 10000 });
+  }
+
+  const { municipio, departamento } = separarMunicipioYDepartamento(ciudad);
+  const textoBusqueda = municipio || String(ciudad || '').trim();
+  const ciudadNorm = normalizarTextoComparacion(textoBusqueda);
+
+  await inputFiltro.fill(textoBusqueda, { force: true });
+
+  const selectorFilas = [
+    '#lovDropdown_pobladoDestinatarioId tbody tr',
+    '#lovDropdown_pobladoDestinatarioId .oj-table-body-row',
+    '#lovDropdown_pobladoDestinatarioId [role="row"]',
+    '#lovDropdown_pobladoDestinatarioId [role="gridcell"]',
+    '.oj-popup tbody tr',
+    '.oj-popup .oj-table-body-row',
+  ].join(', ');
+
+  const encontroFila = await page
+    .waitForFunction(
+      ({ sel, buscado }) => {
+        const els = Array.from(document.querySelectorAll(sel));
+        return els.some((el) => {
+          const rect = el.getBoundingClientRect();
+          if (rect.width === 0 || rect.height === 0) return false;
+          const txt = (el.textContent || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase();
+          if (
+            !txt ||
+            txt.includes('poblado/zona') ||
+            txt.includes('sin resultados') ||
+            txt.includes('no hay datos')
+          ) {
+            return false;
+          }
+          return txt.includes(buscado);
+        });
+      },
+      { sel: selectorFilas, buscado: ciudadNorm },
+      { timeout: 10000 }
+    )
+    .then(() => true)
+    .catch(() => false);
+
+  if (!encontroFila) {
+    throw new Error(
+      `No se encontró coincidencia para "${ciudad}" en el desplegable de Cargo Expreso.`
+    );
+  }
+
+  const filas = page.locator(selectorFilas);
+  const total = await filas.count();
+  let primeraCoincidenciaParcial = null;
+
+  for (let i = 0; i < total; i++) {
+    const fila = filas.nth(i);
+    if (!(await fila.isVisible().catch(() => false))) continue;
+
+    const textoFila = (await fila.innerText()).trim();
+    const textoNorm = normalizarTextoComparacion(textoFila);
+
+    if (
+      !textoNorm ||
+      textoNorm.includes('poblado/zona') ||
+      textoNorm.includes('no hay datos') ||
+      textoNorm.includes('sin resultados') ||
+      textoNorm.includes('cargando')
+    ) {
+      continue;
+    }
+
+    if (departamento && textoNorm.includes(ciudadNorm) && textoNorm.includes(departamento)) {
+      await fila.click();
+      return textoFila;
+    }
+
+    if (!primeraCoincidenciaParcial && textoNorm.includes(ciudadNorm)) {
+      primeraCoincidenciaParcial = { fila, textoFila };
+    }
+  }
+
+  if (primeraCoincidenciaParcial) {
+    await primeraCoincidenciaParcial.fila.click();
+    return primeraCoincidenciaParcial.textoFila;
+  }
+
+  throw new Error(
+    `No se encontró coincidencia para "${ciudad}" en el desplegable de Cargo Expreso.`
+  );
+}
+
+/**
+ * Crea (o simula en modo prueba) una guía en Cargo Expreso dentro del contexto aislado del usuario.
+ */
+async function crearGuia(datos, opciones = {}) {
+  const ownerKey = limpiarOwnerKey(opciones.ownerKey);
+  const usuarioPortal = String(opciones.usuario || '').trim();
+  const clavePortal = String(opciones.clave || '');
+  const remitenteFavorito = String(opciones.remitenteFavorito || '').trim();
+
+  const modoPrueba =
+    typeof opciones.modoPrueba === 'boolean'
+      ? opciones.modoPrueba
+      : String(process.env.MODO_PRUEBA ?? 'true').toLowerCase() !== 'false';
+
+  if (!usuarioPortal || !clavePortal) {
+    throw new Error(
+      'Faltan tus credenciales del portal de Cargo Expreso. Haz clic en "Empresa" para ingresarlas.'
+    );
+  }
+
+  if (!remitenteFavorito) {
+    throw new Error(
+      'Falta indicar el nombre de tu Remitente Favorito de Cargo Expreso en la pantalla de Empresa.'
+    );
+  }
+
+  const sesionExistente = sesionesPorUsuario.get(ownerKey);
+  if (sesionExistente && sesionExistente.procesando) {
+    throw new Error('Ya tienes una guía procesándose en Cargo Expreso. Espera unos segundos.');
+  }
+
+  const telefonoSinGuion = limpiarTelefono8Digitos(datos.telefono);
+  const pesoLb = convertirKgALibras(datos.peso_kg);
+  const referencia =
+    typeof datos.observaciones === 'string' && datos.observaciones.trim()
+      ? datos.observaciones.trim()
+      : 'Llamar antes de entregar';
+  const contenido =
+    typeof datos.contenido === 'string' && datos.contenido.trim()
+      ? datos.contenido.trim()
+      : 'tenis';
+
+  let page = null;
+
+  try {
+    page = await obtenerPaginaAutenticada(ownerKey, usuarioPortal, clavePortal);
+    const sesion = sesionesPorUsuario.get(ownerKey);
+    if (sesion) sesion.procesando = true;
+
+    // 2. Ir a Nuevo Envío
+    const btnNuevoEnvio = page.getByRole('button', { name: 'Nuevo Envio' });
+    await btnNuevoEnvio.waitFor({ state: 'visible' });
+    await btnNuevoEnvio.click();
+
+    // 3. Seleccionar Remitente desde Favoritos
+    const btnFavoritos = page
+      .locator('#btnRemiFavToggle')
+      .getByRole('button', { name: 'Favoritos' });
+    await btnFavoritos.waitFor({ state: 'visible' });
+    await btnFavoritos.click();
+
+    const opcionElegirFavorito = page.getByText('Elegir favorito').first();
+    await opcionElegirFavorito.waitFor({ state: 'visible' });
+    await opcionElegirFavorito.click();
+
+    const celdaRemitente = page.getByRole('gridcell', { name: remitenteFavorito }).first();
+    try {
+      await celdaRemitente.waitFor({ state: 'visible', timeout: 12000 });
+    } catch (err) {
+      throw new Error(
+        `No se encontró el remitente favorito "${remitenteFavorito}" en tu cuenta de Cargo Expreso.`
+      );
+    }
+    await celdaRemitente.click();
+
+    // 4. Datos del Destinatario
+    await seleccionarPobladoOracleJet(page, datos.ciudad);
+
+    await llenarCampoOj(page.locator('[id="destiDireccion|input"]'), datos.direccion);
+    await llenarCampoOj(page.getByRole('textbox', { name: 'Referencia 1' }), referencia);
+    await llenarCampoOj(
+      page.locator('[id="inputDestiNombreContacto|input"]'),
+      datos.nombre_destinatario
+    );
+    await llenarCampoOj(
+      page.locator('[id="inputDestiTelefonoContacto|input"]'),
+      telefonoSinGuion
+    );
+
+    // 5. Servicio COD y Paquete
+    const selectServicio = page.getByLabel('Tipo de servicio:');
+    await centrarElemento(selectServicio);
+    await selectServicio.click({ force: true });
+
+    const opcionCOD = page.getByRole('gridcell', { name: 'Servicio COD' }).first();
+    await opcionCOD.waitFor({ state: 'visible', timeout: 10000 });
+    await opcionCOD.click();
+
+    const inputContenido = page.getByRole('textbox', { name: 'Contenido de la pieza' });
+    const inputPeso = page.getByRole('spinbutton', { name: 'Peso lb' });
+    const inputCantidad = page.getByRole('spinbutton', { name: 'Cantidad de piezas iguales' });
+    const inputMontoCod = page.getByRole('spinbutton', { name: 'Monto COD a Cobrar por Pieza' });
+    const btnAgregarPaquete = page.getByRole('button', { name: 'Agregar Paquete' });
+
+    await inputMontoCod.waitFor({ state: 'visible', timeout: 12000 });
+
+    async function llenarYAgregarPaquete() {
+      await llenarCampoOj(inputContenido, contenido);
+      await llenarCampoOj(inputPeso, pesoLb);
+      await llenarCampoOj(inputCantidad, '1');
+      await llenarCampoOj(inputMontoCod, datos.monto_cobrar);
+
+      await centrarElemento(btnAgregarPaquete);
+      await btnAgregarPaquete.click();
+    }
+
+    await llenarYAgregarPaquete();
+
+    const filaPiezaAgregada = page.locator('tbody tr', { hasText: 'Servicio COD' }).first();
+    let piezaAgregada = await filaPiezaAgregada
+      .waitFor({ state: 'visible', timeout: 5000 })
+      .then(() => true)
+      .catch(() => false);
+
+    if (!piezaAgregada) {
+      await llenarYAgregarPaquete();
+      piezaAgregada = await filaPiezaAgregada
+        .waitFor({ state: 'visible', timeout: 6000 })
+        .then(() => true)
+        .catch(() => false);
+    }
+
+    if (!piezaAgregada) {
+      throw new Error(
+        'No se pudo agregar el paquete a la tabla "Piezas agregadas" en Cargo Expreso.'
+      );
+    }
+
+    // 6. Siguiente y aceptar Términos y Condiciones
+    const btnSiguiente = page.getByRole('button', { name: 'Siguiente' });
+    await centrarElemento(btnSiguiente);
+    await btnSiguiente.waitFor({ state: 'visible' });
+    await btnSiguiente.click();
+
+    const chkTerminos = page.getByRole('checkbox', { name: /He leído y acepto los té/i });
+    const modalErrorPortal = page.getByText('Hubo un error', { exact: true }).first();
+
+    const resultadoPaso = await Promise.race([
+      chkTerminos.waitFor({ state: 'visible', timeout: 15000 }).then(() => 'terminos'),
+      modalErrorPortal.waitFor({ state: 'visible', timeout: 15000 }).then(() => 'error_portal'),
+    ]);
+
+    if (resultadoPaso === 'error_portal') {
+      const btnOkModal = page.getByRole('button', { name: 'OK' }).first();
+      if (await btnOkModal.isVisible().catch(() => false)) {
+        await btnOkModal.click().catch(() => {});
+      }
+      throw new Error(
+        'Cargo Expreso rechazó uno o más campos del formulario ("Hubo un error"). Revisa la captura.'
+      );
+    }
+
+    // Esperamos a que termine "Calculando, por favor espere" antes de marcar términos
+    const overlayCalculando = page.getByText(/Calculando, por favor espere/i).first();
+    await overlayCalculando.waitFor({ state: 'hidden', timeout: 30000 }).catch(() => {});
+
+    await centrarElemento(chkTerminos);
+    await chkTerminos.check();
+
+    // MODO DE PRUEBA: nos detenemos SIN presionar "Generar Envío" y guardamos captura privada
+    if (modoPrueba) {
+      const rutaCaptura = await guardarCapturaPrivada(page, ownerKey, 'prueba-cargo-expreso');
+      return {
+        estado: 'prueba',
+        captura: rutaCaptura,
+      };
+    }
+
+    // 7. MODO REAL: presionar "Generar Envío", extraer código y descargar guía privada
+    const btnGenerarEnvio = page.getByRole('button', { name: 'Generar Envío' });
+    await centrarElemento(btnGenerarEnvio);
+    await btnGenerarEnvio.waitFor({ state: 'visible' });
+    await btnGenerarEnvio.click();
+
+    const textoTransaccionLocator = page.getByText(/El número de transacción es/i).first();
+    await textoTransaccionLocator.waitFor({ state: 'visible', timeout: 30000 });
+    const textoCompleto = await textoTransaccionLocator.innerText();
+
+    const coincidencia = textoCompleto.match(/El número de transacción es\s+([A-Z0-9-]+)/i);
+    if (!coincidencia || !coincidencia[1]) {
+      throw new Error(
+        `El envío se generó pero no se pudo leer el número de transacción en: "${textoCompleto}"`
+      );
+    }
+    const numeroTransaccion = coincidencia[1].trim();
+
+    const btnDescargar = page.getByRole('button', { name: 'Descargar guía' });
+    await btnDescargar.waitFor({ state: 'visible', timeout: 20000 });
+
+    const promesaDescarga = page.waitForEvent('download', { timeout: 25000 });
+    await btnDescargar.click();
+    const descarga = await promesaDescarga;
+
+    const rutaTemporal = await descarga.path();
+    const extension = rutaTemporal ? detectarExtensionArchivo(rutaTemporal) : '.pdf';
+
+    const carpetaGuiasUsuario = path.join(DIR_GUIAS_BASE, ownerKey);
+    asegurarCarpeta(carpetaGuiasUsuario);
+
+    const nombreSeguro = numeroTransaccion.replace(/[^A-Za-z0-9-_]/g, '');
+    const nombreArchivo = `${nombreSeguro}${extension}`;
+    const rutaDestino = path.join(carpetaGuiasUsuario, nombreArchivo);
+
+    await descarga.saveAs(rutaDestino);
+
+    return {
+      estado: 'creada',
+      numero_transaccion: numeroTransaccion,
+      archivo_guia: `/api/archivos/guias/${nombreArchivo}`,
+    };
+  } catch (error) {
+    let rutaCapturaError = error.captura || null;
+    if (!rutaCapturaError && page && !page.isClosed()) {
+      try {
+        rutaCapturaError = await guardarCapturaPrivada(page, ownerKey, 'error-cargo-expreso');
+      } catch (_) {}
+    }
+
+    const errorFinal = new Error(limpiarMensajeError(error.message));
+    errorFinal.captura = rutaCapturaError;
+    throw errorFinal;
+  } finally {
+    const sesion = sesionesPorUsuario.get(ownerKey);
+    if (sesion) {
+      sesion.procesando = false;
+      programarLimpiezaInactividad(ownerKey);
+    }
+  }
+}
+
+module.exports = {
+  DIR_CAPTURAS_BASE,
+  DIR_GUIAS_BASE,
+  crearGuia,
+  precalentarSesion,
+  cerrarSesionUsuario,
+  convertirKgALibras,
+  limpiarTelefono8Digitos,
+  detectarExtensionArchivo,
+};
