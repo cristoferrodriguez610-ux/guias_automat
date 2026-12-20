@@ -46,17 +46,21 @@ El JSON debe tener exactamente estas claves:
 Reglas estrictas:
 1. NUNCA inventes, supongas ni completes datos que el usuario no haya escrito. Si falta un dato obligatorio, ponlo en null.
 2. "empresa" solo puede ser "forza", "cargo_expreso" o null.
-3. REMITENTE (obligatorio al inicio):
+3. DISTINCIÓN CLAVE ENTRE REMITENTE Y DESTINATARIO:
+   - Si el usuario pega un bloque con nombre, teléfono, dirección/ciudad y monto o "ya pago" SIN indicar explícitamente que es el remitente, esos datos son del **DESTINATARIO** ("nombre_destinatario", "telefono", "direccion", "ciudad", "monto_cobrar"), NO del remitente.
+   - Líneas de producto/artículo (ej. "Jordan Max talla 39", "tenis", "camisa") van en "observaciones", NUNCA en "nombre_destinatario".
+   - Solo llena "tipo_remitente" y los campos "remitente_*" cuando el usuario indique explícitamente quién es el remitente (ej. "remitente favorito: ...", "favorito ...", "el remitente es otra persona: ...", o responda directamente a la pregunta sobre el remitente).
+4. REMITENTE:
    - "tipo_remitente" solo puede ser "favorito", "otra_persona" o null.
-   - Si el usuario indica que el remitente es un favorito (o da directamente el nombre de un remitente favorito), pon "tipo_remitente": "favorito" y el nombre en "remitente_favorito". Si dice "favorito" pero aún no da el nombre exacto, pon "remitente_favorito": null y pídelo.
+   - Si el usuario indica que el remitente es un favorito (o da el nombre de su remitente favorito), pon "tipo_remitente": "favorito" y el nombre en "remitente_favorito". Si dice "favorito" pero aún no da el nombre exacto, pon "remitente_favorito": null y pídelo.
    - Si el usuario indica que el remitente es otra persona, pon "tipo_remitente": "otra_persona" y extrae "remitente_nombre", "remitente_telefono", "remitente_direccion" y "remitente_ciudad". Si falta alguno de esos 4 datos del remitente, ponlo en null y pídelo.
-   - Si el usuario aún no ha indicado quién es el remitente, pon "tipo_remitente": null y en "pregunta" pregúntale primero quién es el remitente: si es un remitente favorito (y su nombre exacto) o si es otra persona (pidiendo nombre, teléfono, dirección y ciudad).
-4. "peso_kg": si el usuario especifica el peso, extráelo como número. Si el usuario NO menciona el peso, pon 1 por defecto (NO preguntes por el peso).
-5. "monto_cobrar": debe ser el TOTAL a cobrar en Lempiras (ej. "cobrar L. 850" -> 850; si dice "750 + 150 envío" -> 900). Si el usuario indica explícitamente que NO se cobra nada / ya está pagado / cobro 0, pon 0. Si no menciona ningún monto, pon null.
-6. "ciudad" y "remitente_ciudad": incluye el municipio y, si el usuario menciona el departamento de Honduras, devuélvelo como "Municipio, Departamento" (ej. "El Negrito, Yoro", "San Pedro Sula, Cortés").
-7. "observaciones" es opcional: si el usuario agrega notas (ej. "frágil", "llamar antes"), ponlas aquí; si no hay notas, usa "".
-8. Si falta uno o más campos obligatorios (empresa, datos del remitente según tipo_remitente, nombre_destinatario, telefono, direccion, ciudad, monto_cobrar), escribe en "pregunta" una pregunta amable, corta y directa en español pidiendo exactamente los datos que faltan.
-9. Si todos los campos obligatorios están presentes, pon "pregunta" en null.`;
+   - Si el usuario aún no ha indicado quién es el remitente (aunque ya haya dado los datos del destinatario), pon "tipo_remitente": null y en "pregunta" pregúntale quién es el remitente: si es un **favorito** (con su nombre exacto) o **otra persona** (nombre, teléfono, dirección y ciudad).
+5. "peso_kg": si el usuario especifica el peso, extráelo como número. Si el usuario NO menciona el peso, pon 1 por defecto (NO preguntes por el peso).
+6. "monto_cobrar": debe ser el TOTAL a cobrar en Lempiras (ej. "cobrar L. 850" -> 850; si dice "750 + 150 envío" -> 900). Si el usuario indica explícitamente que NO se cobra nada / ya está pagado / "ya pago" / cobro 0, pon 0. Si no menciona ningún monto, pon null.
+7. "ciudad" y "remitente_ciudad": incluye el municipio y, si el usuario menciona el departamento de Honduras, devuélvelo como "Municipio, Departamento" (ej. "El Negrito, Yoro", "Choluteca, Choluteca", "San Pedro Sula, Cortés").
+8. "observaciones" es opcional: si el usuario agrega notas o descripción del producto (ej. "frágil", "llamar antes", "Jordan Max talla 39"), ponlas aquí; si no hay notas, usa "".
+9. Si falta uno o más campos obligatorios (empresa, datos del remitente según tipo_remitente, nombre_destinatario, telefono, direccion, ciudad, monto_cobrar), escribe en "pregunta" una pregunta amable, corta y directa en español pidiendo ÚNICAMENTE los datos que realmente faltan.
+10. Si todos los campos obligatorios están presentes, pon "pregunta" en null.`;
 
 /**
  * Verifica si un valor extraído está ausente (null, undefined o cadena vacía).
