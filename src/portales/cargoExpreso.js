@@ -634,28 +634,47 @@ async function crearGuia(datos, opciones = {}) {
       telefonoSinGuion
     );
 
-    // 5. Servicio COD y Paquete
+    // 5. Servicio (Estándar si monto_cobrar es 0 / ya pagó, o COD si hay cobro) y Paquete
+    const esEstandar = Number(datos.monto_cobrar) <= 0;
     const selectServicio = page.getByLabel('Tipo de servicio:');
     await centrarElemento(selectServicio);
     await selectServicio.click({ force: true });
 
-    const opcionCOD = page.getByRole('gridcell', { name: 'Servicio COD' }).first();
-    await opcionCOD.waitFor({ state: 'visible', timeout: 10000 });
-    await opcionCOD.click();
+    const opcionServicio = page
+      .getByRole('gridcell', {
+        name: esEstandar ? /Servicio Est[aá]ndar/i : 'Servicio COD',
+      })
+      .first();
+    await opcionServicio.waitFor({ state: 'visible', timeout: 10000 });
+    await opcionServicio.click();
 
     const inputContenido = page.getByRole('textbox', { name: 'Contenido de la pieza' });
     const inputPeso = page.getByRole('spinbutton', { name: 'Peso lb' });
     const inputCantidad = page.getByRole('spinbutton', { name: 'Cantidad de piezas iguales' });
     const inputMontoCod = page.getByRole('spinbutton', { name: 'Monto COD a Cobrar por Pieza' });
+    const inputMontoEstandar = page
+      .getByRole('spinbutton', { name: /Monto|Valor/i })
+      .first();
     const btnAgregarPaquete = page.getByRole('button', { name: 'Agregar Paquete' });
 
-    await inputMontoCod.waitFor({ state: 'visible', timeout: 12000 });
+    if (esEstandar) {
+      await inputContenido.waitFor({ state: 'visible', timeout: 12000 });
+    } else {
+      await inputMontoCod.waitFor({ state: 'visible', timeout: 12000 });
+    }
 
     async function llenarYAgregarPaquete() {
       await llenarCampoOj(inputContenido, contenido);
       await llenarCampoOj(inputPeso, pesoLb);
       await llenarCampoOj(inputCantidad, '1');
-      await llenarCampoOj(inputMontoCod, datos.monto_cobrar);
+
+      if (esEstandar) {
+        if (await inputMontoEstandar.isVisible().catch(() => false)) {
+          await llenarCampoOj(inputMontoEstandar, '1');
+        }
+      } else {
+        await llenarCampoOj(inputMontoCod, datos.monto_cobrar);
+      }
 
       await centrarElemento(btnAgregarPaquete);
       await btnAgregarPaquete.click();
@@ -663,7 +682,9 @@ async function crearGuia(datos, opciones = {}) {
 
     await llenarYAgregarPaquete();
 
-    const filaPiezaAgregada = page.locator('tbody tr', { hasText: 'Servicio COD' }).first();
+    const filaPiezaAgregada = page
+      .locator('tbody tr', { hasText: esEstandar ? /Est[aá]ndar/i : 'Servicio COD' })
+      .first();
     let piezaAgregada = await filaPiezaAgregada
       .waitFor({ state: 'visible', timeout: 5000 })
       .then(() => true)
