@@ -551,10 +551,14 @@ async function crearGuia(datos, opciones = {}) {
 
   const telefonoSinGuion = limpiarTelefono8Digitos(datos.telefono);
   const pesoLb = convertirKgALibras(datos.peso_kg);
-  const referencia =
-    typeof datos.observaciones === 'string' && datos.observaciones.trim()
-      ? datos.observaciones.trim()
-      : 'Llamar antes de entregar';
+  const obsLimpias =
+    typeof datos.observaciones === 'string'
+      ? datos.observaciones
+          .replace(/[^\p{L}\p{N}\s.,\-/#()]/gu, '')
+          .replace(/\s+/g, ' ')
+          .trim()
+      : '';
+  const referencia = obsLimpias || 'A';
   const contenido =
     typeof datos.contenido === 'string' && datos.contenido.trim()
       ? datos.contenido.trim()

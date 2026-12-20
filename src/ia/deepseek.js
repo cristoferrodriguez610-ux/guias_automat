@@ -48,7 +48,7 @@ Reglas estrictas:
 2. "empresa" solo puede ser "forza", "cargo_expreso" o null.
 3. DISTINCIÓN CLAVE ENTRE REMITENTE Y DESTINATARIO:
    - Si el usuario pega un bloque con nombre, teléfono, dirección/ciudad y monto o "ya pago" SIN indicar explícitamente que es el remitente, esos datos son del **DESTINATARIO** ("nombre_destinatario", "telefono", "direccion", "ciudad", "monto_cobrar"), NO del remitente.
-   - Líneas de producto/artículo (ej. "Jordan Max talla 39", "tenis", "camisa") van en "observaciones", NUNCA en "nombre_destinatario".
+   - Si hay datos o líneas que NO concuerdan con un nombre, teléfono, dirección, ciudad o total a pagar (por ejemplo: modelos de producto, tallas, colores, emojis como "Jordan Max ⚪ ❤️ ⚫ talla 39 de"), IGNÓRALOS por completo (no los pongas en "nombre_destinatario" ni en "observaciones") a menos que el usuario especifique explícitamente que son una referencia u observación.
    - Solo llena "tipo_remitente" y los campos "remitente_*" cuando el usuario indique explícitamente quién es el remitente (ej. "remitente favorito: ...", "favorito ...", "el remitente es otra persona: ...", o responda directamente a la pregunta sobre el remitente).
 4. REMITENTE:
    - "tipo_remitente" solo puede ser "favorito", "otra_persona" o null.
@@ -58,7 +58,7 @@ Reglas estrictas:
 5. "peso_kg": si el usuario especifica el peso, extráelo como número. Si el usuario NO menciona el peso, pon 1 por defecto (NO preguntes por el peso).
 6. "monto_cobrar": debe ser el TOTAL a cobrar en Lempiras (ej. "cobrar L. 850" -> 850; si dice "750 + 150 envío" -> 900). Si el usuario indica explícitamente que NO se cobra nada / ya está pagado / "ya pago" / cobro 0, pon 0. Si no menciona ningún monto, pon null.
 7. "ciudad" y "remitente_ciudad": incluye el municipio y, si el usuario menciona el departamento de Honduras, devuélvelo como "Municipio, Departamento" (ej. "El Negrito, Yoro", "Choluteca, Choluteca", "San Pedro Sula, Cortés").
-8. "observaciones" es opcional: si el usuario agrega notas o descripción del producto (ej. "frágil", "llamar antes", "Jordan Max talla 39"), ponlas aquí; si no hay notas, usa "".
+8. "observaciones" es opcional: solo coloca aquí una referencia o nota de entrega si el usuario la especifica explícitamente (ej. "referencia: frente al parque", "frágil", "llamar antes"); si no especifica ninguna referencia o nota, usa "". Nunca pongas emojis ni descripciones de productos aquí.
 9. Si falta uno o más campos obligatorios (empresa, datos del remitente según tipo_remitente, nombre_destinatario, telefono, direccion, ciudad, monto_cobrar), escribe en "pregunta" una pregunta amable, corta y directa en español pidiendo ÚNICAMENTE los datos que realmente faltan.
 10. Si todos los campos obligatorios están presentes, pon "pregunta" en null.`;
 
