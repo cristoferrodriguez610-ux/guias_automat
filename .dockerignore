@@ -2,5 +2,6 @@ node_modules
 .git
 .env
 chrome-perfil
+perfiles
 storage
 usuarios.json

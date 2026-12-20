@@ -365,11 +365,12 @@ function separarMunicipioYDepartamento(ciudad) {
   return { municipio: textoOriginal, departamento: '' };
 }
 
-async function seleccionarPobladoOracleJet(page, ciudad) {
-  const contenedorPoblado = page.locator('#pobladoDestinatarioId');
+async function seleccionarPobladoOracleJet(page, ciudad, contenedorId = '#pobladoDestinatarioId') {
+  const idLimpio = contenedorId.replace(/^#/, '');
+  const contenedorPoblado = page.locator(`#${idLimpio}`);
   await centrarElemento(contenedorPoblado);
 
-  const inputFiltro = page.locator('[id="oj-searchselect-filter-pobladoDestinatarioId|input"]');
+  const inputFiltro = page.locator(`[id="oj-searchselect-filter-${idLimpio}|input"]`);
 
   const flechaDesplegable = contenedorPoblado
     .locator('.oj-searchselect-arrow, .oj-searchselect-open-icon')
@@ -377,7 +378,7 @@ async function seleccionarPobladoOracleJet(page, ciudad) {
   if (await flechaDesplegable.isVisible().catch(() => false)) {
     await flechaDesplegable.click({ force: true });
   } else {
-    await page.locator('[id="pobladoDestinatarioId|input"]').click({ force: true });
+    await page.locator(`[id="${idLimpio}|input"]`).click({ force: true });
   }
 
   const filtroVisible = await inputFiltro
@@ -386,7 +387,7 @@ async function seleccionarPobladoOracleJet(page, ciudad) {
     .catch(() => false);
 
   if (!filtroVisible) {
-    await page.locator('[id="pobladoDestinatarioId|input"]').click({ force: true });
+    await page.locator(`[id="${idLimpio}|input"]`).click({ force: true });
     await inputFiltro.waitFor({ state: 'visible', timeout: 10000 });
   }
 
@@ -397,10 +398,10 @@ async function seleccionarPobladoOracleJet(page, ciudad) {
   await inputFiltro.fill(textoBusqueda, { force: true });
 
   const selectorFilas = [
-    '#lovDropdown_pobladoDestinatarioId tbody tr',
-    '#lovDropdown_pobladoDestinatarioId .oj-table-body-row',
-    '#lovDropdown_pobladoDestinatarioId [role="row"]',
-    '#lovDropdown_pobladoDestinatarioId [role="gridcell"]',
+    `#lovDropdown_${idLimpio} tbody tr`,
+    `#lovDropdown_${idLimpio} .oj-table-body-row`,
+    `#lovDropdown_${idLimpio} [role="row"]`,
+    `#lovDropdown_${idLimpio} [role="gridcell"]`,
     '.oj-popup tbody tr',
     '.oj-popup .oj-table-body-row',
   ].join(', ');
@@ -480,6 +481,34 @@ async function seleccionarPobladoOracleJet(page, ciudad) {
   );
 }
 
+async function llenarPrimerCampoVisible(page, selectores, valor, descripcion) {
+  for (const selector of selectores) {
+    const loc = page.locator(selector).first();
+    if (await loc.isVisible().catch(() => false)) {
+      await llenarCampoOj(loc, valor);
+      return;
+    }
+  }
+  throw new Error(`No se encontró el campo de ${descripcion} en Cargo Expreso.`);
+}
+
+async function seleccionarPobladoRemitente(page, ciudad) {
+  const idsCandidatos = ['#pobladoRemitenteId', '#pobladoOrigenId'];
+  for (const id of idsCandidatos) {
+    if (await page.locator(id).first().isVisible().catch(() => false)) {
+      return seleccionarPobladoOracleJet(page, ciudad, id);
+    }
+  }
+  const porAttr = page.locator('[id^="pobladoRemi" i], [id*="pobladoOrigen" i]').first();
+  if (await porAttr.isVisible().catch(() => false)) {
+    const idReal = await porAttr.getAttribute('id');
+    if (idReal) {
+      return seleccionarPobladoOracleJet(page, ciudad, `#${idReal}`);
+    }
+  }
+  throw new Error('No se encontró el desplegable de ciudad/poblado del remitente en Cargo Expreso.');
+}
+
 /**
  * Crea (o simula en modo prueba) una guía en Cargo Expreso dentro del contexto aislado del usuario.
  */
@@ -487,7 +516,11 @@ async function crearGuia(datos, opciones = {}) {
   const ownerKey = limpiarOwnerKey(opciones.ownerKey);
   const usuarioPortal = String(opciones.usuario || '').trim();
   const clavePortal = String(opciones.clave || '');
-  const remitenteFavorito = String(opciones.remitenteFavorito || '').trim();
+  const tipoRemitente =
+    datos.tipo_remitente || (opciones.remitenteFavorito ? 'favorito' : '');
+  const remitenteFavorito = String(
+    datos.remitente_favorito || opciones.remitenteFavorito || ''
+  ).trim();
 
   const modoPrueba =
     typeof opciones.modoPrueba === 'boolean'
@@ -500,9 +533,14 @@ async function crearGuia(datos, opciones = {}) {
     );
   }
 
-  if (!remitenteFavorito) {
+  if (tipoRemitente === 'favorito' && !remitenteFavorito) {
     throw new Error(
-      'Falta indicar el nombre de tu Remitente Favorito de Cargo Expreso en la pantalla de Empresa.'
+      'Falta indicar el nombre exacto del Remitente Favorito para Cargo Expreso.'
+    );
+  }
+  if (tipoRemitente !== 'favorito' && tipoRemitente !== 'otra_persona') {
+    throw new Error(
+      'Debes indicar si el remitente es un favorito o una otra persona.'
     );
   }
 
@@ -534,26 +572,49 @@ async function crearGuia(datos, opciones = {}) {
     await btnNuevoEnvio.waitFor({ state: 'visible' });
     await btnNuevoEnvio.click();
 
-    // 3. Seleccionar Remitente desde Favoritos
-    const btnFavoritos = page
-      .locator('#btnRemiFavToggle')
-      .getByRole('button', { name: 'Favoritos' });
-    await btnFavoritos.waitFor({ state: 'visible' });
-    await btnFavoritos.click();
+    // 3. Seleccionar o llenar Remitente
+    if (tipoRemitente === 'favorito') {
+      const btnFavoritos = page
+        .locator('#btnRemiFavToggle')
+        .getByRole('button', { name: 'Favoritos' });
+      await btnFavoritos.waitFor({ state: 'visible' });
+      await btnFavoritos.click();
 
-    const opcionElegirFavorito = page.getByText('Elegir favorito').first();
-    await opcionElegirFavorito.waitFor({ state: 'visible' });
-    await opcionElegirFavorito.click();
+      const opcionElegirFavorito = page.getByText('Elegir favorito').first();
+      await opcionElegirFavorito.waitFor({ state: 'visible' });
+      await opcionElegirFavorito.click();
 
-    const celdaRemitente = page.getByRole('gridcell', { name: remitenteFavorito }).first();
-    try {
-      await celdaRemitente.waitFor({ state: 'visible', timeout: 12000 });
-    } catch (err) {
-      throw new Error(
-        `No se encontró el remitente favorito "${remitenteFavorito}" en tu cuenta de Cargo Expreso.`
+      const celdaRemitente = page.getByRole('gridcell', { name: remitenteFavorito }).first();
+      try {
+        await celdaRemitente.waitFor({ state: 'visible', timeout: 12000 });
+      } catch (err) {
+        throw new Error(
+          `No se encontró el remitente favorito "${remitenteFavorito}" en tu cuenta de Cargo Expreso.`
+        );
+      }
+      await celdaRemitente.click();
+    } else {
+      const telRemitente = limpiarTelefono8Digitos(datos.remitente_telefono);
+      await seleccionarPobladoRemitente(page, datos.remitente_ciudad);
+      await llenarPrimerCampoVisible(
+        page,
+        ['[id="remiDireccion|input"]', '[id*="remiDireccion" i]'],
+        datos.remitente_direccion,
+        'dirección del remitente'
+      );
+      await llenarPrimerCampoVisible(
+        page,
+        ['[id="inputRemiNombreContacto|input"]', '[id*="RemiNombre" i]'],
+        datos.remitente_nombre,
+        'nombre del remitente'
+      );
+      await llenarPrimerCampoVisible(
+        page,
+        ['[id="inputRemiTelefonoContacto|input"]', '[id*="RemiTelefono" i]'],
+        telRemitente,
+        'teléfono del remitente'
       );
     }
-    await celdaRemitente.click();
 
     // 4. Datos del Destinatario
     await seleccionarPobladoOracleJet(page, datos.ciudad);

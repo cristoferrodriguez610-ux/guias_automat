@@ -7,6 +7,17 @@
 
 // Empresas de envío válidas en esta aplicación
 const EMPRESAS_VALIDAS = ['forza', 'cargo_expreso'];
+const TIPOS_REMITENTE_VALIDOS = ['favorito', 'otra_persona'];
+
+function normalizarTipoRemitente(tipo) {
+  if (typeof tipo !== 'string') return null;
+  const limpio = tipo.trim().toLowerCase().replace(/\s+/g, '_');
+  if (limpio === 'favorito') return 'favorito';
+  if (limpio === 'otra_persona' || limpio === 'otrapersona' || limpio === 'otra') {
+    return 'otra_persona';
+  }
+  return null;
+}
 
 /**
  * Normaliza y valida un número de teléfono de Honduras.
@@ -99,6 +110,37 @@ function validarGuia(datos) {
     errores.push('La empresa debe ser "Forza" o "Cargo Expreso".');
   }
 
+  // 1b. Remitente (favorito u otra_persona)
+  const tipoRemitente = normalizarTipoRemitente(origen.tipo_remitente);
+  const remitenteFavorito = limpiarTexto(origen.remitente_favorito);
+  const remitenteNombre = limpiarTexto(origen.remitente_nombre);
+  const remitenteTelefono = normalizarTelefonoHN(origen.remitente_telefono);
+  const remitenteDireccion = limpiarTexto(origen.remitente_direccion);
+  const remitenteCiudad = limpiarTexto(origen.remitente_ciudad);
+
+  if (!tipoRemitente) {
+    errores.push('Debes indicar si el remitente es un favorito o una otra persona.');
+  } else if (tipoRemitente === 'favorito') {
+    if (remitenteFavorito.length < 2) {
+      errores.push('El nombre del remitente favorito es obligatorio.');
+    }
+  } else if (tipoRemitente === 'otra_persona') {
+    if (remitenteNombre.length < 2) {
+      errores.push('El nombre del remitente es obligatorio (mínimo 2 caracteres).');
+    }
+    if (!remitenteTelefono) {
+      errores.push(
+        'El teléfono del remitente debe tener un formato válido de Honduras (8 dígitos iniciando con 2, 3, 7, 8 o 9).'
+      );
+    }
+    if (!remitenteDireccion) {
+      errores.push('La dirección del remitente no puede estar vacía.');
+    }
+    if (!remitenteCiudad) {
+      errores.push('La ciudad del remitente no puede estar vacía.');
+    }
+  }
+
   // 2. Nombre del destinatario (obligatorio, mínimo 2 caracteres)
   const nombreDestinatario = limpiarTexto(origen.nombre_destinatario);
   if (nombreDestinatario.length < 2) {
@@ -145,6 +187,12 @@ function validarGuia(datos) {
     errores,
     datosLimpios: {
       empresa: empresa || '',
+      tipo_remitente: tipoRemitente || '',
+      remitente_favorito: tipoRemitente === 'favorito' ? remitenteFavorito : '',
+      remitente_nombre: tipoRemitente === 'otra_persona' ? remitenteNombre : '',
+      remitente_telefono: tipoRemitente === 'otra_persona' ? remitenteTelefono || '' : '',
+      remitente_direccion: tipoRemitente === 'otra_persona' ? remitenteDireccion : '',
+      remitente_ciudad: tipoRemitente === 'otra_persona' ? remitenteCiudad : '',
       nombre_destinatario: nombreDestinatario,
       telefono: telefono || '',
       direccion,
@@ -158,7 +206,9 @@ function validarGuia(datos) {
 
 module.exports = {
   EMPRESAS_VALIDAS,
+  TIPOS_REMITENTE_VALIDOS,
   normalizarTelefonoHN,
   normalizarEmpresa,
+  normalizarTipoRemitente,
   validarGuia,
 };

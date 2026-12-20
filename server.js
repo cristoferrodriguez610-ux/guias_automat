@@ -28,6 +28,7 @@ const {
 } = require('./src/servicios/almacenamiento');
 const usuariosService = require('./src/servicios/usuarios');
 const cargoExpreso = require('./src/portales/cargoExpreso');
+const forza = require('./src/portales/forza');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -37,6 +38,12 @@ usuariosService.cargarUsuarios();
 
 const NOMBRES_CAMPOS = {
   empresa: 'empresa (Forza o Cargo Expreso)',
+  tipo_remitente: 'remitente (favorito u otra persona)',
+  remitente_favorito: 'nombre exacto del remitente favorito',
+  remitente_nombre: 'nombre del remitente',
+  remitente_telefono: 'teléfono del remitente',
+  remitente_direccion: 'dirección del remitente',
+  remitente_ciudad: 'ciudad del remitente',
   nombre_destinatario: 'nombre del destinatario',
   telefono: 'teléfono',
   direccion: 'dirección',
@@ -141,7 +148,6 @@ function resumirPortalActivo(portalActivo) {
   return {
     empresa: portalActivo.empresa,
     usuario: portalActivo.usuario || '',
-    remitenteFavorito: portalActivo.remitenteFavorito || '',
     modoPrueba: Boolean(portalActivo.modoPrueba),
   };
 }
@@ -245,8 +251,6 @@ app.post('/api/portal/seleccionar', requerirSesion, (req, res) => {
   const ownerKey = req.session.usuario.username;
   const usuarioPortal = typeof req.body?.usuario === 'string' ? req.body.usuario.trim() : '';
   const clavePortal = typeof req.body?.clave === 'string' ? req.body.clave : '';
-  const remitenteFavorito =
-    typeof req.body?.remitenteFavorito === 'string' ? req.body.remitenteFavorito.trim() : '';
   const modoPrueba =
     typeof req.body?.modoPrueba === 'boolean'
       ? req.body.modoPrueba
@@ -258,17 +262,11 @@ app.post('/api/portal/seleccionar', requerirSesion, (req, res) => {
         error: 'Ingresa tu correo y contraseña de tu portal de Cargo Expreso.',
       });
     }
-    if (!remitenteFavorito) {
-      return res.status(400).json({
-        error: 'Ingresa el nombre exacto de tu Remitente Favorito en Cargo Expreso.',
-      });
-    }
 
     req.session.portalActivo = {
       empresa: 'cargo_expreso',
       usuario: usuarioPortal,
       clave: clavePortal,
-      remitenteFavorito,
       modoPrueba,
     };
 
@@ -279,8 +277,7 @@ app.post('/api/portal/seleccionar', requerirSesion, (req, res) => {
       empresa: 'forza',
       usuario: usuarioPortal,
       clave: clavePortal,
-      remitenteFavorito: '',
-      modoPrueba: true,
+      modoPrueba,
     };
   }
 
@@ -507,7 +504,6 @@ app.post('/api/guias/confirmar', requerirSesion, async (req, res) => {
         ownerKey,
         usuario: portalSesion.usuario,
         clave: portalSesion.clave,
-        remitenteFavorito: portalSesion.remitenteFavorito,
         modoPrueba: portalSesion.modoPrueba,
       });
 
@@ -527,6 +523,43 @@ app.post('/api/guias/confirmar', requerirSesion, async (req, res) => {
       return res.status(500).json({
         ok: false,
         error: error.message || 'No se pudo completar la guía en Cargo Expreso.',
+        captura: error.captura || null,
+      });
+    }
+  }
+
+  if (datosLimpios.empresa === 'forza') {
+    const portalSesion =
+      req.session.portalActivo && req.session.portalActivo.empresa === 'forza'
+        ? req.session.portalActivo
+        : null;
+
+    const modoPruebaForza = portalSesion
+      ? portalSesion.modoPrueba !== false
+      : String(process.env.MODO_PRUEBA ?? 'true').toLowerCase() !== 'false';
+
+    try {
+      const resultadoPortal = await forza.crearGuia(datosLimpios, {
+        ownerKey,
+        modoPrueba: modoPruebaForza,
+      });
+
+      const guiaGuardada = guardarGuia(datosLimpios, {
+        ...resultadoPortal,
+        propietario: ownerKey,
+      });
+      req.session.historialChat = [];
+
+      return res.status(201).json({
+        ok: true,
+        guia: guiaGuardada,
+        resultadoPortal,
+      });
+    } catch (error) {
+      console.error(`[Forza][${ownerKey}] Error:`, error.message);
+      return res.status(500).json({
+        ok: false,
+        error: error.message || 'No se pudo completar la guía en Forza.',
         captura: error.captura || null,
       });
     }

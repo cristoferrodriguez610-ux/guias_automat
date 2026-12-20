@@ -24,7 +24,6 @@ const bloqueCredencialesCargo = document.getElementById('bloque-credenciales-car
 const bloqueInfoForza = document.getElementById('bloque-info-forza');
 const inputPortalUsuario = document.getElementById('portal-usuario');
 const inputPortalClave = document.getElementById('portal-clave');
-const inputPortalRemitente = document.getElementById('portal-remitente');
 const inputPortalModoPrueba = document.getElementById('portal-modo-prueba');
 const portalError = document.getElementById('portal-error');
 const btnPortalContinuar = document.getElementById('btn-portal-continuar');
@@ -120,7 +119,6 @@ function mostrarPantalla(nombre) {
       ? `Sesión: ${estadoApp.usuario.nombre} (@${estadoApp.usuario.username}). Ingresa tus credenciales del portal.`
       : 'Ingresa tus credenciales del portal para esta sesión.';
 
-    inputPortalRemitente.value = estadoApp.portalActivo?.remitenteFavorito || '';
     inputPortalModoPrueba.checked =
       typeof estadoApp.portalActivo?.modoPrueba === 'boolean'
         ? estadoApp.portalActivo.modoPrueba
@@ -156,7 +154,8 @@ function actualizarSubtituloTopbar() {
     const modoTexto = p.modoPrueba ? 'Prueba' : 'Real';
     topbarEstadoPortal.textContent = `${userTag} · Cargo Expreso (${modoTexto})`;
   } else {
-    topbarEstadoPortal.textContent = `${userTag} · Forza (Simulación)`;
+    const modoTexto = p.modoPrueba ? 'Prueba' : 'Real';
+    topbarEstadoPortal.textContent = `${userTag} · Forza (${modoTexto})`;
   }
 }
 
@@ -176,11 +175,10 @@ function seleccionarEmpresaEnFormulario(empresa) {
 
   inputPortalUsuario.required = esCargo;
   inputPortalClave.required = esCargo;
-  inputPortalRemitente.required = esCargo;
 
   btnPortalContinuar.textContent = esCargo
     ? 'Guardar credenciales e ir al chat'
-    : 'Continuar con Forza (simulación)';
+    : 'Continuar con Forza al chat';
 
   if (esCargo) {
     inputPortalUsuario.focus();
@@ -277,14 +275,14 @@ function agregarMensajeBienvenida() {
   const p = estadoApp.portalActivo;
   const empresaTexto = p ? nombreEmpresaBonito(p.empresa) : 'Cargo Expreso o Forza';
   const modoTexto =
-    p?.empresa === 'cargo_expreso'
+    p?.empresa === 'cargo_expreso' || p?.empresa === 'forza'
       ? p.modoPrueba
-        ? ' (Modo PRUEBA activo: llena el portal y toma captura sin generar envío real).'
+        ? ' (Modo PRUEBA activo: llena el portal y toma captura sin emitir la guía real).'
         : ' (Modo REAL activo: generará la guía y descargará el archivo).'
       : '';
 
   agregarBurbuja(
-    `Hola ${estadoApp.usuario?.nombre || ''} 👋 Estás trabajando con ${empresaTexto}${modoTexto}\n\nEscribe o pega los datos del envío. Ejemplo:\n"Juan Pérez, 9999-0000, Col. Kennedy, Tegucigalpa, cobrar L. 850"`
+    `Hola ${estadoApp.usuario?.nombre || ''} 👋 Estás trabajando con ${empresaTexto}${modoTexto}\n\nAntes de empezar la guía, ¿quién es el remitente? Dime si es un favorito (con su nombre exacto) o si es otra persona (nombre, teléfono, dirección y ciudad).\n\nTambién puedes pegar de una vez los datos del destinatario. Ejemplo:\n"Remitente favorito: Bayron Daniel elis valladares. Destinatario: Juan Pérez, 9999-0000, Col. Kennedy, Tegucigalpa, cobrar L. 850"`
   );
 }
 
@@ -296,6 +294,12 @@ function agregarTarjetaResumen(datosIniciales) {
   function renderVistaResumen() {
     const esCargo = datosActuales.empresa === 'cargo_expreso';
     const badgeClase = esCargo ? 'badge-cargo' : 'badge-forza';
+    const resumenRemitente =
+      datosActuales.tipo_remitente === 'favorito'
+        ? `Favorito: ${datosActuales.remitente_favorito}`
+        : datosActuales.tipo_remitente === 'otra_persona'
+          ? `${datosActuales.remitente_nombre} (${datosActuales.remitente_telefono}, ${datosActuales.remitente_direccion}, ${datosActuales.remitente_ciudad})`
+          : 'No especificado';
 
     tarjeta.innerHTML = `
       <div class="tarjeta-resumen-cabecera">
@@ -303,6 +307,10 @@ function agregarTarjetaResumen(datosIniciales) {
         <span class="badge ${badgeClase}">${escaparHTML(nombreEmpresaBonito(datosActuales.empresa))}</span>
       </div>
       <div class="resumen-grid">
+        <div class="resumen-fila">
+          <span class="resumen-etiqueta">Remitente</span>
+          <span class="resumen-valor">${escaparHTML(resumenRemitente)}</span>
+        </div>
         <div class="resumen-fila">
           <span class="resumen-etiqueta">Destinatario</span>
           <span class="resumen-valor">${escaparHTML(datosActuales.nombre_destinatario)}</span>
@@ -349,7 +357,9 @@ function agregarTarjetaResumen(datosIniciales) {
       btnConfirmar.disabled = true;
       btnEditar.disabled = true;
       btnConfirmar.textContent =
-        datosActuales.empresa === 'cargo_expreso' ? 'Procesando en portal...' : 'Guardando...';
+        datosActuales.empresa === 'cargo_expreso' || datosActuales.empresa === 'forza'
+          ? 'Procesando en portal...'
+          : 'Guardando...';
       msgError.classList.add('oculto');
 
       try {
@@ -368,7 +378,7 @@ function agregarTarjetaResumen(datosIniciales) {
         if (!res.ok) {
           if (data.captura) {
             agregarBurbujaConAdjunto({
-              texto: `Error en Cargo Expreso: ${data.error || 'No se pudo completar la guía.'}`,
+              texto: `Error en ${nombreEmpresaBonito(datosActuales.empresa)}: ${data.error || 'No se pudo completar la guía.'}`,
               tipo: 'error',
               captura: data.captura,
             });
@@ -379,6 +389,11 @@ function agregarTarjetaResumen(datosIniciales) {
         }
 
         const guia = data.guia;
+        const nombreEmp = nombreEmpresaBonito(datosActuales.empresa);
+        const detalleForza =
+          datosActuales.empresa === 'forza' && guia.costo_envio != null
+            ? `\n(Envío Forza: L. ${Number(guia.costo_envio).toFixed(2)} · Monto COD colocado: L. ${Number(guia.monto_cod_neto).toFixed(2)})`
+            : '';
         const acciones = tarjeta.querySelector('.tarjeta-acciones');
         acciones.outerHTML = `
           <div class="estado-confirmado">
@@ -388,14 +403,13 @@ function agregarTarjetaResumen(datosIniciales) {
 
         if (guia.estado === 'prueba') {
           agregarBurbujaConAdjunto({
-            texto:
-              'Modo prueba completado en Cargo Expreso: se llenó todo y se aceptaron términos SIN presionar "Generar Envío". Revisa la captura:',
+            texto: `Modo prueba completado en ${nombreEmp}: se llenó el formulario SIN emitir la guía real.${detalleForza}\nRevisa la captura:`,
             tipo: 'exito',
             captura: guia.captura,
           });
         } else if (guia.estado === 'creada') {
           agregarBurbujaConAdjunto({
-            texto: `¡Guía creada en Cargo Expreso! Número de transacción: ${guia.numero_transaccion}`,
+            texto: `¡Guía creada en ${nombreEmp}! Número/ID: ${guia.numero_transaccion}${detalleForza}`,
             tipo: 'exito',
             archivoGuia: guia.archivo_guia,
             numeroTransaccion: guia.numero_transaccion,
@@ -421,6 +435,7 @@ function agregarTarjetaResumen(datosIniciales) {
   }
 
   function renderVistaEdicion() {
+    const esFavorito = datosActuales.tipo_remitente !== 'otra_persona';
     tarjeta.innerHTML = `
       <div class="tarjeta-resumen-cabecera">
         <h3>Editar datos de la guía</h3>
@@ -432,6 +447,35 @@ function agregarTarjetaResumen(datosIniciales) {
             <option value="cargo_expreso" ${datosActuales.empresa === 'cargo_expreso' ? 'selected' : ''}>Cargo Expreso</option>
             <option value="forza" ${datosActuales.empresa === 'forza' ? 'selected' : ''}>Forza</option>
           </select>
+        </div>
+        <div class="campo-editar">
+          <label>Tipo de remitente</label>
+          <select name="tipo_remitente" required>
+            <option value="favorito" ${esFavorito ? 'selected' : ''}>Remitente favorito</option>
+            <option value="otra_persona" ${!esFavorito ? 'selected' : ''}>Otra persona</option>
+          </select>
+        </div>
+        <div class="campo-editar ${esFavorito ? '' : 'oculto'}" data-bloque-remitente-fav>
+          <label>Nombre exacto del remitente favorito</label>
+          <input name="remitente_favorito" type="text" value="${escaparHTML(datosActuales.remitente_favorito || '')}" />
+        </div>
+        <div class="${!esFavorito ? '' : 'oculto'}" data-bloque-remitente-otro>
+          <div class="campo-editar">
+            <label>Nombre del remitente</label>
+            <input name="remitente_nombre" type="text" value="${escaparHTML(datosActuales.remitente_nombre || '')}" />
+          </div>
+          <div class="campo-editar">
+            <label>Teléfono del remitente</label>
+            <input name="remitente_telefono" type="tel" value="${escaparHTML(datosActuales.remitente_telefono || '')}" />
+          </div>
+          <div class="campo-editar">
+            <label>Dirección del remitente</label>
+            <input name="remitente_direccion" type="text" value="${escaparHTML(datosActuales.remitente_direccion || '')}" />
+          </div>
+          <div class="campo-editar">
+            <label>Ciudad del remitente</label>
+            <input name="remitente_ciudad" type="text" value="${escaparHTML(datosActuales.remitente_ciudad || '')}" />
+          </div>
         </div>
         <div class="campo-editar">
           <label>Nombre del destinatario</label>
@@ -472,8 +516,17 @@ function agregarTarjetaResumen(datosIniciales) {
     `;
 
     const formEditar = tarjeta.querySelector('.form-editar');
+    const selectTipoRem = formEditar.querySelector('[name="tipo_remitente"]');
+    const bloqueRemFav = formEditar.querySelector('[data-bloque-remitente-fav]');
+    const bloqueRemOtro = formEditar.querySelector('[data-bloque-remitente-otro]');
     const btnCancelar = tarjeta.querySelector('[data-accion="cancelar"]');
     const msgError = tarjeta.querySelector('[data-error-editar]');
+
+    selectTipoRem.addEventListener('change', () => {
+      const fav = selectTipoRem.value === 'favorito';
+      bloqueRemFav.classList.toggle('oculto', !fav);
+      bloqueRemOtro.classList.toggle('oculto', fav);
+    });
 
     btnCancelar.addEventListener('click', () => renderVistaResumen());
 
@@ -484,6 +537,12 @@ function agregarTarjetaResumen(datosIniciales) {
       const formData = new FormData(formEditar);
       const editados = {
         empresa: formData.get('empresa'),
+        tipo_remitente: formData.get('tipo_remitente'),
+        remitente_favorito: formData.get('remitente_favorito'),
+        remitente_nombre: formData.get('remitente_nombre'),
+        remitente_telefono: formData.get('remitente_telefono'),
+        remitente_direccion: formData.get('remitente_direccion'),
+        remitente_ciudad: formData.get('remitente_ciudad'),
         nombre_destinatario: formData.get('nombre_destinatario'),
         telefono: formData.get('telefono'),
         direccion: formData.get('direccion'),
@@ -842,7 +901,6 @@ formPortal.addEventListener('submit', async (e) => {
         empresa: estadoApp.empresaSeleccionadaForm,
         usuario: inputPortalUsuario.value.trim(),
         clave: inputPortalClave.value,
-        remitenteFavorito: inputPortalRemitente.value.trim(),
         modoPrueba: inputPortalModoPrueba.checked,
       }),
     });

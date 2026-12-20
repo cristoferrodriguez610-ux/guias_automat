@@ -72,7 +72,7 @@
         </button>
         <button type="button" class="empresa-opcion" data-empresa="forza">
           <strong>Forza</strong>
-          <span class="empresa-tag">Simulación local</span>
+          <span class="empresa-tag empresa-tag-activa">Automatización activa</span>
         </button>
       </div>
 
@@ -97,28 +97,22 @@
               autocomplete="current-password"
             />
           </div>
-
-          <div class="campo-grupo">
-            <label for="portal-remitente">Nombre exacto de tu Remitente Favorito</label>
-            <input
-              id="portal-remitente"
-              type="text"
-              placeholder="Ej. Bayron Daniel elis valladares"
-            />
-          </div>
-
-          <label class="check-modo-prueba">
-            <input id="portal-modo-prueba" type="checkbox" checked />
-            <span>
-              <strong>Modo de prueba</strong> (llena todo y toma captura sin presionar "Generar Envío")
-            </span>
-          </label>
         </div>
 
         <div id="bloque-info-forza" class="aviso-forza oculto">
-          Forza todavía está en modo simulación (Fase 1). Al confirmar se guardará localmente en
-          tu historial privado sin abrir el portal web.
+          <p style="margin: 0;">
+            <strong>Forza (Chrome local persistente):</strong> usa el perfil guardado en
+            <code>./perfiles/forza</code>. Si es la primera vez o tu sesión expiró, ejecuta
+            <code>node login-forza.js</code>, inicia sesión manualmente y cierra Chrome antes de crear guías.
+          </p>
         </div>
+
+        <label class="check-modo-prueba">
+          <input id="portal-modo-prueba" type="checkbox" checked />
+          <span>
+            <strong>Modo de prueba</strong> (llena todo y toma captura sin emitir/finalizar la guía real)
+          </span>
+        </label>
 
         <p id="portal-error" class="texto-error oculto" role="alert"></p>
 

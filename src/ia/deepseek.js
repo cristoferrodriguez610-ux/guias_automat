@@ -27,6 +27,12 @@ Tu tarea es analizar toda la conversación con el usuario y devolver ÚNICAMENTE
 El JSON debe tener exactamente estas claves:
 {
   "empresa": "forza" | "cargo_expreso" | null,
+  "tipo_remitente": "favorito" | "otra_persona" | null,
+  "remitente_favorito": string | null,
+  "remitente_nombre": string | null,
+  "remitente_telefono": string | null,
+  "remitente_direccion": string | null,
+  "remitente_ciudad": string | null,
   "nombre_destinatario": string | null,
   "telefono": string | null,
   "direccion": string | null,
@@ -40,12 +46,17 @@ El JSON debe tener exactamente estas claves:
 Reglas estrictas:
 1. NUNCA inventes, supongas ni completes datos que el usuario no haya escrito. Si falta un dato obligatorio, ponlo en null.
 2. "empresa" solo puede ser "forza", "cargo_expreso" o null.
-3. "peso_kg": si el usuario especifica el peso, extráelo como número. Si el usuario NO menciona el peso, pon 1 por defecto (NO preguntes por el peso).
-4. "monto_cobrar": debe ser el TOTAL a cobrar en Lempiras (ej. "cobrar L. 850" -> 850; si dice "750 + 150 envío" -> 900). Si el usuario indica explícitamente que NO se cobra nada / ya está pagado / cobro 0, pon 0. Si no menciona ningún monto, pon null.
-5. "ciudad": incluye el municipio y, si el usuario menciona el departamento de Honduras, devuélvelo como "Municipio, Departamento" (ej. "El Negrito, Yoro", "San Pedro Sula, Cortés").
-6. "observaciones" es opcional: si el usuario agrega notas (ej. "frágil", "llamar antes"), ponlas aquí; si no hay notas, usa "".
-7. Si falta uno o más de estos campos obligatorios (empresa, nombre_destinatario, telefono, direccion, ciudad, monto_cobrar), escribe en "pregunta" una pregunta amable, corta y directa en español pidiendo exactamente los datos que faltan.
-8. Si todos los campos obligatorios están presentes, pon "pregunta" en null.`;
+3. REMITENTE (obligatorio al inicio):
+   - "tipo_remitente" solo puede ser "favorito", "otra_persona" o null.
+   - Si el usuario indica que el remitente es un favorito (o da directamente el nombre de un remitente favorito), pon "tipo_remitente": "favorito" y el nombre en "remitente_favorito". Si dice "favorito" pero aún no da el nombre exacto, pon "remitente_favorito": null y pídelo.
+   - Si el usuario indica que el remitente es otra persona, pon "tipo_remitente": "otra_persona" y extrae "remitente_nombre", "remitente_telefono", "remitente_direccion" y "remitente_ciudad". Si falta alguno de esos 4 datos del remitente, ponlo en null y pídelo.
+   - Si el usuario aún no ha indicado quién es el remitente, pon "tipo_remitente": null y en "pregunta" pregúntale primero quién es el remitente: si es un remitente favorito (y su nombre exacto) o si es otra persona (pidiendo nombre, teléfono, dirección y ciudad).
+4. "peso_kg": si el usuario especifica el peso, extráelo como número. Si el usuario NO menciona el peso, pon 1 por defecto (NO preguntes por el peso).
+5. "monto_cobrar": debe ser el TOTAL a cobrar en Lempiras (ej. "cobrar L. 850" -> 850; si dice "750 + 150 envío" -> 900). Si el usuario indica explícitamente que NO se cobra nada / ya está pagado / cobro 0, pon 0. Si no menciona ningún monto, pon null.
+6. "ciudad" y "remitente_ciudad": incluye el municipio y, si el usuario menciona el departamento de Honduras, devuélvelo como "Municipio, Departamento" (ej. "El Negrito, Yoro", "San Pedro Sula, Cortés").
+7. "observaciones" es opcional: si el usuario agrega notas (ej. "frágil", "llamar antes"), ponlas aquí; si no hay notas, usa "".
+8. Si falta uno o más campos obligatorios (empresa, datos del remitente según tipo_remitente, nombre_destinatario, telefono, direccion, ciudad, monto_cobrar), escribe en "pregunta" una pregunta amable, corta y directa en español pidiendo exactamente los datos que faltan.
+9. Si todos los campos obligatorios están presentes, pon "pregunta" en null.`;
 
 /**
  * Verifica si un valor extraído está ausente (null, undefined o cadena vacía).
@@ -118,10 +129,25 @@ async function analizarEnvioConIA(historialChat, empresaActiva = null) {
     throw new Error(`La respuesta de DeepSeek no es un JSON válido: ${contenidoTexto}`);
   }
 
-  // Normalizamos la estructura exacta con los 8 campos de la guía
+  // Normalizamos la estructura exacta con los campos de la guía (incluyendo remitente)
   // Si el usuario no especificó peso, usamos 1 por defecto
+  const tipoRemitenteRaw =
+    typeof jsonExtraido.tipo_remitente === 'string'
+      ? jsonExtraido.tipo_remitente.trim().toLowerCase()
+      : null;
+  const tipoRemitente =
+    tipoRemitenteRaw === 'favorito' || tipoRemitenteRaw === 'otra_persona'
+      ? tipoRemitenteRaw
+      : null;
+
   const datos = {
     empresa: jsonExtraido.empresa ?? null,
+    tipo_remitente: tipoRemitente,
+    remitente_favorito: jsonExtraido.remitente_favorito ?? null,
+    remitente_nombre: jsonExtraido.remitente_nombre ?? null,
+    remitente_telefono: jsonExtraido.remitente_telefono ?? null,
+    remitente_direccion: jsonExtraido.remitente_direccion ?? null,
+    remitente_ciudad: jsonExtraido.remitente_ciudad ?? null,
     nombre_destinatario: jsonExtraido.nombre_destinatario ?? null,
     telefono: jsonExtraido.telefono ?? null,
     direccion: jsonExtraido.direccion ?? null,
@@ -137,6 +163,19 @@ async function analizarEnvioConIA(historialChat, empresaActiva = null) {
 
   // Comprobamos en código qué campos obligatorios siguen faltando
   const camposFaltantes = CAMPOS_OBLIGATORIOS.filter((campo) => estaVacio(datos[campo]));
+  if (!datos.tipo_remitente) {
+    camposFaltantes.unshift('tipo_remitente');
+  } else if (datos.tipo_remitente === 'favorito' && estaVacio(datos.remitente_favorito)) {
+    camposFaltantes.unshift('remitente_favorito');
+  } else if (datos.tipo_remitente === 'otra_persona') {
+    const faltantesRemitente = [
+      'remitente_nombre',
+      'remitente_telefono',
+      'remitente_direccion',
+      'remitente_ciudad',
+    ].filter((campo) => estaVacio(datos[campo]));
+    camposFaltantes.unshift(...faltantesRemitente);
+  }
 
   const pregunta =
     typeof jsonExtraido.pregunta === 'string' && jsonExtraido.pregunta.trim()
