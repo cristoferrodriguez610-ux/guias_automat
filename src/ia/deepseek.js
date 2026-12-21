@@ -81,7 +81,11 @@ function estaVacio(valor) {
  * @param {'forza'|'cargo_expreso'|null} [empresaActiva] - Empresa elegida por el usuario en la sesión
  * @returns {Promise<{ datos: object, pregunta: string|null, camposFaltantes: string[] }>}
  */
-async function analizarEnvioConIA(historialChat, empresaActiva = null) {
+async function analizarEnvioConIA(
+  historialChat,
+  empresaActiva = null,
+  remitentePredeterminado = null
+) {
   const apiKey = process.env.DEEPSEEK_API_KEY;
   if (!apiKey) {
     throw new Error('Falta configurar DEEPSEEK_API_KEY en el archivo .env.');
@@ -89,10 +93,18 @@ async function analizarEnvioConIA(historialChat, empresaActiva = null) {
 
   const modelo = process.env.DEEPSEEK_MODEL || 'deepseek-flash';
 
-  // Si el usuario ya eligió empresa al iniciar sesión, se la informamos a la IA como valor por defecto
-  const promptFinal = empresaActiva
-    ? `${PROMPT_SISTEMA}\n\nContexto de sesión: El usuario ya seleccionó trabajar con la empresa "${empresaActiva}". Si el usuario no indica otra empresa en su mensaje, usa "${empresaActiva}" en el campo "empresa" sin tener que preguntarla.`
-    : PROMPT_SISTEMA;
+  // Si el usuario ya eligió empresa o remitente predeterminado, se lo informamos a la IA
+  let promptFinal = PROMPT_SISTEMA;
+  if (empresaActiva) {
+    promptFinal += `\n\nContexto de sesión: El usuario ya seleccionó trabajar con la empresa "${empresaActiva}". Si el usuario no indica otra empresa en su mensaje, usa "${empresaActiva}" en el campo "empresa" sin tener que preguntarla.`;
+  }
+  if (remitentePredeterminado && remitentePredeterminado.tipo_remitente) {
+    const descRem =
+      remitentePredeterminado.tipo_remitente === 'favorito'
+        ? `favorito con nombre exacto "${remitentePredeterminado.remitente_favorito}"`
+        : `otra persona: ${remitentePredeterminado.remitente_nombre}, tel ${remitentePredeterminado.remitente_telefono}, dir ${remitentePredeterminado.remitente_direccion}, ciudad ${remitentePredeterminado.remitente_ciudad}`;
+    promptFinal += `\n\nRemitente predeterminado activo: ${descRem}. Si el usuario NO menciona otro remitente en su mensaje, usa automáticamente este remitente predeterminado sin volver a preguntarlo. Si el usuario indica explícitamente otro remitente diferente, usa el que indicó el usuario.`;
+  }
 
   // Armamos los mensajes combinando el prompt del sistema + historial del usuario
   const mensajes = [
@@ -106,6 +118,7 @@ async function analizarEnvioConIA(historialChat, empresaActiva = null) {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${apiKey}`,
     },
+    signal: AbortSignal.timeout(25000),
     body: JSON.stringify({
       model: modelo,
       messages: mensajes,
@@ -139,19 +152,38 @@ async function analizarEnvioConIA(historialChat, empresaActiva = null) {
     typeof jsonExtraido.tipo_remitente === 'string'
       ? jsonExtraido.tipo_remitente.trim().toLowerCase()
       : null;
-  const tipoRemitente =
+  let tipoRemitente =
     tipoRemitenteRaw === 'favorito' || tipoRemitenteRaw === 'otra_persona'
       ? tipoRemitenteRaw
       : null;
 
+  let remitenteFavorito = jsonExtraido.remitente_favorito ?? null;
+  let remitenteNombre = jsonExtraido.remitente_nombre ?? null;
+  let remitenteTelefono = jsonExtraido.remitente_telefono ?? null;
+  let remitenteDireccion = jsonExtraido.remitente_direccion ?? null;
+  let remitenteCiudad = jsonExtraido.remitente_ciudad ?? null;
+
+  // Respaldo determinista si hay remitente predeterminado y la IA lo dejó vacío
+  if (!tipoRemitente && remitentePredeterminado && remitentePredeterminado.tipo_remitente) {
+    tipoRemitente = remitentePredeterminado.tipo_remitente;
+    if (tipoRemitente === 'favorito') {
+      remitenteFavorito = remitentePredeterminado.remitente_favorito || null;
+    } else if (tipoRemitente === 'otra_persona') {
+      remitenteNombre = remitentePredeterminado.remitente_nombre || null;
+      remitenteTelefono = remitentePredeterminado.remitente_telefono || null;
+      remitenteDireccion = remitentePredeterminado.remitente_direccion || null;
+      remitenteCiudad = remitentePredeterminado.remitente_ciudad || null;
+    }
+  }
+
   const datos = {
     empresa: jsonExtraido.empresa ?? null,
     tipo_remitente: tipoRemitente,
-    remitente_favorito: jsonExtraido.remitente_favorito ?? null,
-    remitente_nombre: jsonExtraido.remitente_nombre ?? null,
-    remitente_telefono: jsonExtraido.remitente_telefono ?? null,
-    remitente_direccion: jsonExtraido.remitente_direccion ?? null,
-    remitente_ciudad: jsonExtraido.remitente_ciudad ?? null,
+    remitente_favorito: remitenteFavorito,
+    remitente_nombre: remitenteNombre,
+    remitente_telefono: remitenteTelefono,
+    remitente_direccion: remitenteDireccion,
+    remitente_ciudad: remitenteCiudad,
     nombre_destinatario: jsonExtraido.nombre_destinatario ?? null,
     telefono: jsonExtraido.telefono ?? null,
     direccion: jsonExtraido.direccion ?? null,

@@ -156,6 +156,17 @@
     <section id="pantalla-chat" class="pantalla-chat">
       <div id="lista-mensajes" class="lista-mensajes" aria-live="polite"></div>
 
+      <div id="barra-rapida-chat" class="barra-rapida-chat">
+        <div id="chip-remitente-fijo" class="chip-remitente-fijo oculto">
+          <span id="texto-remitente-fijo"></span>
+          <button id="btn-cambiar-remitente" type="button" class="btn-chip-mini">Cambiar</button>
+        </div>
+        <label class="toggle-auto-confirmar" title="Encola la guía automáticamente cuando todos los datos estén completos">
+          <input id="check-auto-confirmar" type="checkbox" />
+          <span>⚡ Auto-confirmar</span>
+        </label>
+      </div>
+
       <form id="form-chat" class="chat-barra-entrada">
         <textarea
           id="input-mensaje"

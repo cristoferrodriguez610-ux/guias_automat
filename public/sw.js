@@ -4,7 +4,7 @@
  * las peticiones a la API (/api/*) hacia la red.
  */
 
-const NOMBRE_CACHE = 'guias-autonomas-v3';
+const NOMBRE_CACHE = 'guias-autonomas-v4';
 const ARCHIVOS_ESTATICOS = [
   '/',
   '/index.html',

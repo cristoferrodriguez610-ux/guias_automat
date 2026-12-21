@@ -46,6 +46,10 @@ const listaMensajes = document.getElementById('lista-mensajes');
 const formChat = document.getElementById('form-chat');
 const inputMensaje = document.getElementById('input-mensaje');
 const btnEnviar = document.getElementById('btn-enviar');
+const chipRemitenteFijo = document.getElementById('chip-remitente-fijo');
+const textoRemitenteFijo = document.getElementById('texto-remitente-fijo');
+const btnCambiarRemitente = document.getElementById('btn-cambiar-remitente');
+const checkAutoConfirmar = document.getElementById('check-auto-confirmar');
 
 const listaHistorial = document.getElementById('lista-historial');
 const btnRecargarHistorial = document.getElementById('btn-recargar-historial');
@@ -65,11 +69,27 @@ const btnRecargarUsuarios = document.getElementById('btn-recargar-usuarios');
 let estadoApp = {
   usuario: null,
   portalActivo: null,
+  remitenteFijo: null,
   empresaSeleccionadaForm: null,
   defaults: {
     modoPrueba: true,
   },
 };
+
+function actualizarBarraRapida() {
+  const rem = estadoApp.remitenteFijo;
+  if (!rem || !rem.tipo_remitente) {
+    chipRemitenteFijo.classList.add('oculto');
+    textoRemitenteFijo.textContent = '';
+    return;
+  }
+  const etiqueta =
+    rem.tipo_remitente === 'favorito'
+      ? `★ Remitente: ${rem.remitente_favorito}`
+      : `👤 Remitente: ${rem.remitente_nombre}`;
+  textoRemitenteFijo.textContent = etiqueta;
+  chipRemitenteFijo.classList.remove('oculto');
+}
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
@@ -136,6 +156,7 @@ function mostrarPantalla(nombre) {
     }
   } else if (nombre === 'app') {
     actualizarSubtituloTopbar();
+    actualizarBarraRapida();
     if (listaMensajes.children.length === 0) {
       agregarMensajeBienvenida();
     }
@@ -286,10 +307,77 @@ function agregarMensajeBienvenida() {
   );
 }
 
-function agregarTarjetaResumen(datosIniciales) {
+function agregarTarjetaResumen(datosIniciales, { autoConfirmar = false } = {}) {
   let datosActuales = { ...datosIniciales };
   const tarjeta = document.createElement('div');
   tarjeta.className = 'tarjeta-resumen';
+
+  async function monitorearTrabajoEnSegundoPlano(trabajoId, bloqueEstado, datosGuia) {
+    const nombreEmp = nombreEmpresaBonito(datosGuia.empresa);
+
+    while (true) {
+      await new Promise((r) => setTimeout(r, 1500));
+      let res;
+      try {
+        res = await fetch(`/api/guias/trabajos/${encodeURIComponent(trabajoId)}`);
+      } catch (_) {
+        continue;
+      }
+
+      if (res.status === 401) {
+        mostrarPantalla('login');
+        return;
+      }
+
+      const estado = await res.json().catch(() => null);
+      if (!estado || estado.estado === 'procesando') {
+        continue;
+      }
+
+      if (estado.estado === 'error') {
+        bloqueEstado.className = 'texto-error';
+        bloqueEstado.textContent = `✗ Error (${datosGuia.nombre_destinatario}): ${estado.error || 'No se pudo completar la guía.'}`;
+        agregarBurbujaConAdjunto({
+          texto: `Error en ${nombreEmp} (${datosGuia.nombre_destinatario}): ${estado.error || 'No se pudo completar la guía.'}`,
+          tipo: 'error',
+          captura: estado.captura || null,
+        });
+        return;
+      }
+
+      const guia = estado.guia;
+      const detalleForza =
+        datosGuia.empresa === 'forza' && guia.costo_envio != null
+          ? `\n(Envío Forza: L. ${Number(guia.costo_envio).toFixed(2)} · Monto COD colocado: L. ${Number(guia.monto_cod_neto).toFixed(2)})`
+          : '';
+
+      bloqueEstado.className = 'estado-confirmado';
+      bloqueEstado.textContent = `✓ Guía ${guia.id} (${datosGuia.nombre_destinatario}) · Estado: ${guia.estado}`;
+
+      if (guia.estado === 'prueba') {
+        agregarBurbujaConAdjunto({
+          texto: `Modo prueba completado en ${nombreEmp} (${datosGuia.nombre_destinatario}): se llenó el formulario SIN emitir la guía real.${detalleForza}\nRevisa la captura:`,
+          tipo: 'exito',
+          captura: guia.captura,
+        });
+      } else if (guia.estado === 'creada') {
+        agregarBurbujaConAdjunto({
+          texto: `¡Guía creada en ${nombreEmp} (${datosGuia.nombre_destinatario})! Número/ID: ${guia.numero_transaccion}${detalleForza}`,
+          tipo: 'exito',
+          archivoGuia: guia.archivo_guia,
+          numeroTransaccion: guia.numero_transaccion,
+        });
+      } else {
+        agregarBurbuja(
+          `Guía ${guia.id} (${datosGuia.nombre_destinatario}) guardada con estado "${guia.estado}".`,
+          'exito'
+        );
+      }
+
+      cargarHistorial();
+      return;
+    }
+  }
 
   function renderVistaResumen() {
     const esCargo = datosActuales.empresa === 'cargo_expreso';
@@ -356,14 +444,11 @@ function agregarTarjetaResumen(datosIniciales) {
     btnConfirmar.addEventListener('click', async () => {
       btnConfirmar.disabled = true;
       btnEditar.disabled = true;
-      btnConfirmar.textContent =
-        datosActuales.empresa === 'cargo_expreso' || datosActuales.empresa === 'forza'
-          ? 'Procesando en portal...'
-          : 'Guardando...';
+      btnConfirmar.textContent = 'Encolando...';
       msgError.classList.add('oculto');
 
       try {
-        const res = await fetch('/api/guias/confirmar', {
+        const res = await fetch('/api/guias/encolar', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(datosActuales),
@@ -376,52 +461,25 @@ function agregarTarjetaResumen(datosIniciales) {
 
         const data = await res.json();
         if (!res.ok) {
-          if (data.captura) {
-            agregarBurbujaConAdjunto({
-              texto: `Error en ${nombreEmpresaBonito(datosActuales.empresa)}: ${data.error || 'No se pudo completar la guía.'}`,
-              tipo: 'error',
-              captura: data.captura,
-            });
-          }
           throw new Error(
             Array.isArray(data.errores) ? data.errores.join(' ') : data.error || 'Error al confirmar.'
           );
         }
 
-        const guia = data.guia;
-        const nombreEmp = nombreEmpresaBonito(datosActuales.empresa);
-        const detalleForza =
-          datosActuales.empresa === 'forza' && guia.costo_envio != null
-            ? `\n(Envío Forza: L. ${Number(guia.costo_envio).toFixed(2)} · Monto COD colocado: L. ${Number(guia.monto_cod_neto).toFixed(2)})`
-            : '';
-        const acciones = tarjeta.querySelector('.tarjeta-acciones');
-        acciones.outerHTML = `
-          <div class="estado-confirmado">
-            ✓ Guía ${escaparHTML(guia.id)} · Estado: ${escaparHTML(guia.estado)}
-          </div>
-        `;
-
-        if (guia.estado === 'prueba') {
-          agregarBurbujaConAdjunto({
-            texto: `Modo prueba completado en ${nombreEmp}: se llenó el formulario SIN emitir la guía real.${detalleForza}\nRevisa la captura:`,
-            tipo: 'exito',
-            captura: guia.captura,
-          });
-        } else if (guia.estado === 'creada') {
-          agregarBurbujaConAdjunto({
-            texto: `¡Guía creada en ${nombreEmp}! Número/ID: ${guia.numero_transaccion}${detalleForza}`,
-            tipo: 'exito',
-            archivoGuia: guia.archivo_guia,
-            numeroTransaccion: guia.numero_transaccion,
-          });
-        } else {
-          agregarBurbuja(
-            `Guía ${guia.id} guardada con estado "${guia.estado}". Puedes verla en la pestaña Historial o escribir otro envío.`,
-            'exito'
-          );
+        if (data.remitenteFijo) {
+          estadoApp.remitenteFijo = data.remitenteFijo;
+          actualizarBarraRapida();
         }
 
-        cargarHistorial();
+        const acciones = tarjeta.querySelector('.tarjeta-acciones');
+        const bloqueEstado = document.createElement('div');
+        bloqueEstado.className = 'estado-procesando';
+        bloqueEstado.textContent =
+          '⏳ Procesando en segundo plano... Ya puedes pegar la siguiente guía';
+        acciones.replaceWith(bloqueEstado);
+
+        inputMensaje.focus();
+        monitorearTrabajoEnSegundoPlano(data.trabajoId, bloqueEstado, { ...datosActuales });
       } catch (err) {
         msgError.textContent = err.message;
         msgError.classList.remove('oculto');
@@ -432,6 +490,10 @@ function agregarTarjetaResumen(datosIniciales) {
     });
 
     bajarAlFinalChat();
+
+    if (autoConfirmar) {
+      btnConfirmar.click();
+    }
   }
 
   function renderVistaEdicion() {
@@ -829,6 +891,7 @@ async function verificarSesionInicial() {
     if (data.defaults) estadoApp.defaults = data.defaults;
     estadoApp.usuario = data.usuario || null;
     estadoApp.portalActivo = data.portalActivo || null;
+    estadoApp.remitenteFijo = data.remitenteFijo || null;
 
     if (!data.autenticado || !estadoApp.usuario) {
       mostrarPantalla('login');
@@ -938,8 +1001,24 @@ async function cerrarSesion() {
   await fetch('/api/auth/logout', { method: 'POST' });
   estadoApp.usuario = null;
   estadoApp.portalActivo = null;
+  estadoApp.remitenteFijo = null;
+  actualizarBarraRapida();
   mostrarPantalla('login');
 }
+
+btnCambiarRemitente.addEventListener('click', async () => {
+  await fetch('/api/chat/remitente-fijo', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ limpiar: true }),
+  });
+  estadoApp.remitenteFijo = null;
+  actualizarBarraRapida();
+  agregarBurbuja(
+    'Remitente limpiado. En la próxima guía dime quién es el remitente (favorito u otra persona).',
+    'ia'
+  );
+});
 
 btnSalir.addEventListener('click', cerrarSesion);
 btnPortalSalir.addEventListener('click', cerrarSesion);
@@ -1013,8 +1092,11 @@ formChat.addEventListener('submit', async (e) => {
     } else if (data.tipo === 'error_validacion') {
       agregarBurbuja(data.mensaje, 'error');
     } else if (data.tipo === 'resumen') {
-      agregarBurbuja(data.mensaje, 'ia');
-      agregarTarjetaResumen(data.datos);
+      const auto = Boolean(checkAutoConfirmar && checkAutoConfirmar.checked);
+      if (!auto) {
+        agregarBurbuja(data.mensaje, 'ia');
+      }
+      agregarTarjetaResumen(data.datos, { autoConfirmar: auto });
     }
   } catch (err) {
     burbujaCargando.remove();

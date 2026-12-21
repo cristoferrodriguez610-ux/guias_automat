@@ -25,6 +25,7 @@ const DIR_STORAGE = path.join(__dirname, '..', '..', 'storage');
 const DIR_CAPTURAS_BASE = path.join(DIR_STORAGE, 'capturas');
 const DIR_GUIAS_BASE = path.join(DIR_STORAGE, 'guias');
 const TIEMPO_INACTIVIDAD_MS = 60 * 60 * 1000; // 60 minutos
+const MAX_PESTANAS_POR_USUARIO = Math.max(1, Math.min(3, Number(process.env.CARGO_CONCURRENCIA) || 2));
 
 const RECURSOS_BLOQUEADOS = new Set(['image', 'media', 'font']);
 const DOMINIOS_BLOQUEADOS = [
@@ -151,7 +152,7 @@ async function configurarBloqueoRecursos(context) {
   });
 }
 
-async function abrirFormularioNuevoEnvio(page, sesion) {
+async function abrirFormularioNuevoEnvio(page, pestana) {
   const formPoblado = page.locator('#pobladoDestinatarioId');
   const btnNuevoEnvio = page.getByRole('button', { name: 'Nuevo Envio' });
 
@@ -167,33 +168,114 @@ async function abrirFormularioNuevoEnvio(page, sesion) {
 
   await btnNuevoEnvio.click();
   await formPoblado.waitFor({ state: 'visible', timeout: 15000 });
-  if (sesion) {
-    sesion.formularioLimpio = true;
+  if (pestana) {
+    pestana.formularioLimpio = true;
   }
   return true;
 }
 
-function prepararSiguienteEnvioEnSegundoPlano(ownerKey) {
-  const key = limpiarOwnerKey(ownerKey);
-  const sesion = sesionesPorUsuario.get(key);
-  if (!sesion || sesion.procesando || sesion.promesaPreparacion || !sesion.page || sesion.page.isClosed()) {
+function prepararPestanaEnSegundoPlano(pestana) {
+  if (
+    !pestana ||
+    pestana.ocupada ||
+    pestana.promesaPreparacion ||
+    !pestana.page ||
+    pestana.page.isClosed()
+  ) {
     return;
   }
 
   const promesa = (async () => {
     try {
-      await abrirFormularioNuevoEnvio(sesion.page, sesion);
+      await abrirFormularioNuevoEnvio(pestana.page, pestana);
     } catch (_) {
-      if (sesion) sesion.formularioLimpio = false;
+      pestana.formularioLimpio = false;
     }
   })();
 
-  sesion.promesaPreparacion = promesa;
+  pestana.promesaPreparacion = promesa;
   promesa.finally(() => {
-    if (sesion.promesaPreparacion === promesa) {
-      sesion.promesaPreparacion = null;
+    if (pestana.promesaPreparacion === promesa) {
+      pestana.promesaPreparacion = null;
     }
   });
+}
+
+function prepararSiguienteEnvioEnSegundoPlano(ownerKey) {
+  const key = limpiarOwnerKey(ownerKey);
+  const sesion = sesionesPorUsuario.get(key);
+  if (!sesion || !Array.isArray(sesion.pestanas)) return;
+  for (const pestana of sesion.pestanas) {
+    if (!pestana.ocupada && !pestana.formularioLimpio) {
+      prepararPestanaEnSegundoPlano(pestana);
+    }
+  }
+}
+
+async function crearPestanaAdicional(sesion) {
+  const page = await sesion.context.newPage();
+  page.setDefaultTimeout(25000);
+  await page.goto(URL_PORTAL, { waitUntil: 'domcontentloaded', timeout: 45000 });
+  const btnNuevoEnvio = page.getByRole('button', { name: 'Nuevo Envio' });
+  await btnNuevoEnvio.waitFor({ state: 'visible', timeout: 30000 });
+  const pestana = {
+    page,
+    ocupada: false,
+    formularioLimpio: false,
+    promesaPreparacion: null,
+  };
+  sesion.pestanas.push(pestana);
+  return pestana;
+}
+
+async function adquirirPestana(ownerKey, usuarioPortal, clavePortal) {
+  const key = limpiarOwnerKey(ownerKey);
+  await obtenerPaginaAutenticada(key, usuarioPortal, clavePortal);
+  const sesion = sesionesPorUsuario.get(key);
+  if (!sesion || !sesion.context) {
+    throw new Error('No se pudo obtener la sesión de Cargo Expreso.');
+  }
+
+  // Limpiamos pestañas cerradas inesperadamente
+  sesion.pestanas = (sesion.pestanas || []).filter((p) => p.page && !p.page.isClosed());
+
+  // 1. Buscar una pestaña libre (preferimos una que ya tenga el formulario limpio abierto)
+  let libre =
+    sesion.pestanas.find((p) => !p.ocupada && p.formularioLimpio) ||
+    sesion.pestanas.find((p) => !p.ocupada);
+
+  // 2. Si todas están ocupadas y podemos abrir otra pestaña en el mismo BrowserContext, abrirla
+  if (!libre && sesion.pestanas.length < MAX_PESTANAS_POR_USUARIO) {
+    libre = await crearPestanaAdicional(sesion);
+  }
+
+  // 3. Si ya llegamos al límite de pestañas simultáneas, esperar en cola FIFO hasta que se libere una
+  if (!libre) {
+    libre = await new Promise((resolve) => {
+      sesion.esperaPestana.push(resolve);
+    });
+  }
+
+  libre.ocupada = true;
+  if (libre.promesaPreparacion) {
+    await libre.promesaPreparacion.catch(() => {});
+  }
+  return { sesion, pestana: libre };
+}
+
+function liberarPestana(ownerKey, sesion, pestana) {
+  if (!sesion || !pestana) return;
+  programarLimpiezaInactividad(ownerKey);
+
+  if (sesion.esperaPestana && sesion.esperaPestana.length > 0 && pestana.page && !pestana.page.isClosed()) {
+    const siguienteResolve = sesion.esperaPestana.shift();
+    pestana.ocupada = true;
+    siguienteResolve(pestana);
+    return;
+  }
+
+  pestana.ocupada = false;
+  prepararPestanaEnSegundoPlano(pestana);
 }
 
 function programarLimpiezaInactividad(ownerKey) {
@@ -240,10 +322,6 @@ async function obtenerPaginaAutenticada(ownerKey, usuarioPortal, clavePortal) {
     return existente.promesaLogin;
   }
 
-  if (existente && existente.promesaPreparacion && existente.usuarioPortal === usuarioPortal) {
-    await existente.promesaPreparacion.catch(() => {});
-  }
-
   const contextoValido =
     existente &&
     existente.context &&
@@ -254,53 +332,8 @@ async function obtenerPaginaAutenticada(ownerKey, usuarioPortal, clavePortal) {
     browserCompartido.isConnected();
 
   if (contextoValido) {
-    const page = existente.page;
     programarLimpiezaInactividad(key);
-
-    if (
-      existente.formularioLimpio &&
-      (await page.locator('#pobladoDestinatarioId').isVisible().catch(() => false))
-    ) {
-      return page;
-    }
-
-    const btnNuevoEnvio = page.getByRole('button', { name: 'Nuevo Envio' });
-    if (await btnNuevoEnvio.isVisible().catch(() => false)) {
-      return page;
-    }
-
-    const menuPrincipal = page.getByText('PRINCIPAL', { exact: true }).first();
-    if (await menuPrincipal.isVisible().catch(() => false)) {
-      await menuPrincipal.click();
-      const cargoRapido = await btnNuevoEnvio
-        .waitFor({ state: 'visible', timeout: 8000 })
-        .then(() => true)
-        .catch(() => false);
-      if (cargoRapido) {
-        return page;
-      }
-    }
-
-    try {
-      await page.goto(URL_PORTAL, { waitUntil: 'domcontentloaded', timeout: 45000 });
-      const inputCorreo = page.getByRole('textbox', { name: 'correo electrónico' });
-      await Promise.race([
-        btnNuevoEnvio.waitFor({ state: 'visible', timeout: 45000 }),
-        inputCorreo.waitFor({ state: 'visible', timeout: 45000 }),
-      ]);
-
-      if (await btnNuevoEnvio.isVisible()) {
-        return page;
-      }
-
-      await inputCorreo.fill(usuarioPortal);
-      await page.getByRole('textbox', { name: 'contraseña' }).fill(clavePortal);
-      await page.getByRole('button', { name: 'Comenzar' }).click();
-      await btnNuevoEnvio.waitFor({ state: 'visible', timeout: 35000 });
-      return page;
-    } catch (_) {
-      await cerrarSesionUsuario(key);
-    }
+    return existente.page;
   } else if (existente) {
     await cerrarSesionUsuario(key);
   }
@@ -308,11 +341,10 @@ async function obtenerPaginaAutenticada(ownerKey, usuarioPortal, clavePortal) {
   const estadoNuevo = {
     context: null,
     page: null,
+    pestanas: [],
+    esperaPestana: [],
     usuarioPortal,
-    procesando: false,
-    formularioLimpio: false,
     promesaLogin: null,
-    promesaPreparacion: null,
     timerInactividad: null,
   };
 
@@ -347,6 +379,14 @@ async function obtenerPaginaAutenticada(ownerKey, usuarioPortal, clavePortal) {
 
       estadoNuevo.context = context;
       estadoNuevo.page = page;
+      estadoNuevo.pestanas = [
+        {
+          page,
+          ocupada: false,
+          formularioLimpio: false,
+          promesaPreparacion: null,
+        },
+      ];
       programarLimpiezaInactividad(key);
       return page;
     } catch (error) {
@@ -400,15 +440,7 @@ async function centrarElemento(locator) {
 
 async function llenarCampoOj(locator, valor) {
   const texto = String(valor);
-  await locator.waitFor({ state: 'visible', timeout: 15000 });
-  await locator.fill(texto, { force: true });
-
-  const actual = await locator.inputValue().catch(() => '');
-  if (!actual || !actual.trim()) {
-    await locator.click({ force: true });
-    await locator.pressSequentially(texto, { delay: 5 });
-  }
-
+  await locator.fill(texto, { force: true, timeout: 15000 });
   await locator.press('Tab').catch(() => {});
 }
 
@@ -538,42 +570,56 @@ async function seleccionarPobladoOracleJet(page, ciudad, contenedorId = '#poblad
     );
   }
 
-  const filas = page.locator(selectorFilas);
-  const total = await filas.count();
-  let primeraCoincidenciaParcial = null;
+  // Selección instantánea en un solo evaluate (evita decenas de llamadas IPC)
+  const textoSeleccionado = await page.evaluate(
+    ({ sel, buscado, depto }) => {
+      const els = Array.from(document.querySelectorAll(sel));
+      let parcial = null;
 
-  for (let i = 0; i < total; i++) {
-    const fila = filas.nth(i);
-    if (!(await fila.isVisible().catch(() => false))) continue;
+      for (const el of els) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
 
-    const textoFila = (await fila.innerText()).trim();
-    const textoNorm = normalizarTextoComparacion(textoFila);
+        const textoOriginal = (el.innerText || el.textContent || '').trim();
+        const textoNorm = textoOriginal
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .trim()
+          .toLowerCase();
 
-    if (
-      !textoNorm ||
-      textoNorm.includes('poblado/zona') ||
-      textoNorm.includes('no hay datos') ||
-      textoNorm.includes('sin resultados') ||
-      textoNorm.includes('cargando')
-    ) {
-      continue;
-    }
+        if (
+          !textoNorm ||
+          textoNorm.includes('poblado/zona') ||
+          textoNorm.includes('no hay datos') ||
+          textoNorm.includes('sin resultados') ||
+          textoNorm.includes('cargando')
+        ) {
+          continue;
+        }
 
-    if (departamento && textoNorm.includes(ciudadNorm) && textoNorm.includes(departamento)) {
-      await fila.click();
-      registrarCobertura(ciudad, true, textoFila);
-      return textoFila;
-    }
+        if (depto && textoNorm.includes(buscado) && textoNorm.includes(depto)) {
+          el.click();
+          return textoOriginal;
+        }
 
-    if (!primeraCoincidenciaParcial && textoNorm.includes(ciudadNorm)) {
-      primeraCoincidenciaParcial = { fila, textoFila };
-    }
-  }
+        if (!parcial && textoNorm.includes(buscado)) {
+          parcial = { el, textoOriginal };
+        }
+      }
 
-  if (primeraCoincidenciaParcial) {
-    await primeraCoincidenciaParcial.fila.click();
-    registrarCobertura(ciudad, true, primeraCoincidenciaParcial.textoFila);
-    return primeraCoincidenciaParcial.textoFila;
+      if (parcial) {
+        parcial.el.click();
+        return parcial.textoOriginal;
+      }
+
+      return null;
+    },
+    { sel: selectorFilas, buscado: ciudadNorm, depto: departamento }
+  );
+
+  if (textoSeleccionado) {
+    registrarCobertura(ciudad, true, textoSeleccionado);
+    return textoSeleccionado;
   }
 
   registrarCobertura(ciudad, false, '');
@@ -594,26 +640,24 @@ async function verificarCoberturaEnPortal(ownerKey, ciudad) {
 
   const key = limpiarOwnerKey(ownerKey);
   const sesion = sesionesPorUsuario.get(key);
-  // NUNCA abrir navegador ni hacer login durante el chat: solo consultar si el formulario ya está listo
-  if (
-    !sesion ||
-    sesion.procesando ||
-    sesion.promesaLogin ||
-    sesion.promesaPreparacion ||
-    !sesion.formularioLimpio ||
-    !sesion.page ||
-    sesion.page.isClosed()
-  ) {
+  if (!sesion || sesion.promesaLogin || !Array.isArray(sesion.pestanas)) {
     return { estado: 'desconocido' };
   }
 
-  const page = sesion.page;
+  const pestanaLibre = sesion.pestanas.find(
+    (p) => !p.ocupada && !p.promesaPreparacion && p.formularioLimpio && p.page && !p.page.isClosed()
+  );
+  if (!pestanaLibre) {
+    return { estado: 'desconocido' };
+  }
+
+  const page = pestanaLibre.page;
   const contenedorPoblado = page.locator('#pobladoDestinatarioId');
   if (!(await contenedorPoblado.isVisible().catch(() => false))) {
     return { estado: 'desconocido' };
   }
 
-  sesion.procesando = true;
+  pestanaLibre.ocupada = true;
   try {
     const inputFiltro = page.locator('[id="oj-searchselect-filter-pobladoDestinatarioId|input"]');
     const flechaDesplegable = contenedorPoblado
@@ -701,7 +745,7 @@ async function verificarCoberturaEnPortal(ownerKey, ciudad) {
     await page.keyboard.press('Escape').catch(() => {});
     return { estado: 'desconocido' };
   } finally {
-    sesion.procesando = false;
+    pestanaLibre.ocupada = false;
   }
 }
 
@@ -768,11 +812,6 @@ async function crearGuia(datos, opciones = {}) {
     );
   }
 
-  const sesionExistente = sesionesPorUsuario.get(ownerKey);
-  if (sesionExistente && sesionExistente.procesando) {
-    throw new Error('Ya tienes una guía procesándose en Cargo Expreso. Espera unos segundos.');
-  }
-
   const telefonoSinGuion = limpiarTelefono8Digitos(datos.telefono);
   const pesoLb = convertirKgALibras(datos.peso_kg);
   const obsLimpias =
@@ -789,25 +828,30 @@ async function crearGuia(datos, opciones = {}) {
       : 'tenis';
 
   let page = null;
+  let sesion = null;
+  let pestana = null;
 
   try {
-    page = await obtenerPaginaAutenticada(ownerKey, usuarioPortal, clavePortal);
-    const sesion = sesionesPorUsuario.get(ownerKey);
+    const adquirida = await adquirirPestana(ownerKey, usuarioPortal, clavePortal);
+    sesion = adquirida.sesion;
+    pestana = adquirida.pestana;
+    page = pestana.page;
+
     const yaEnFormularioLimpio = Boolean(
-      sesion &&
-        sesion.formularioLimpio &&
+      pestana.formularioLimpio &&
         (await page.locator('#pobladoDestinatarioId').isVisible().catch(() => false))
     );
-    if (sesion) {
-      sesion.procesando = true;
-      sesion.formularioLimpio = false;
-    }
+    pestana.formularioLimpio = false;
 
     // 2. Ir a Nuevo Envío (si no estaba ya pre-abierto y limpio)
     if (!yaEnFormularioLimpio) {
-      const btnNuevoEnvio = page.getByRole('button', { name: 'Nuevo Envio' });
-      await btnNuevoEnvio.waitFor({ state: 'visible' });
-      await btnNuevoEnvio.click();
+      const abierto = await abrirFormularioNuevoEnvio(page, null);
+      if (!abierto) {
+        await page.goto(URL_PORTAL, { waitUntil: 'domcontentloaded', timeout: 45000 });
+        const btnNuevoEnvio = page.getByRole('button', { name: 'Nuevo Envio' });
+        await btnNuevoEnvio.waitFor({ state: 'visible', timeout: 30000 });
+        await btnNuevoEnvio.click();
+      }
     }
 
     // 3. Seleccionar o llenar Remitente
@@ -1032,12 +1076,8 @@ async function crearGuia(datos, opciones = {}) {
     errorFinal.captura = rutaCapturaError;
     throw errorFinal;
   } finally {
-    const sesion = sesionesPorUsuario.get(ownerKey);
-    if (sesion) {
-      sesion.procesando = false;
-      programarLimpiezaInactividad(ownerKey);
-      // Pre-navegamos a un formulario "Nuevo Envío" limpio en segundo plano para acelerar la siguiente guía
-      prepararSiguienteEnvioEnSegundoPlano(ownerKey);
+    if (sesion && pestana) {
+      liberarPestana(ownerKey, sesion, pestana);
     }
   }
 }

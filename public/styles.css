@@ -607,6 +607,72 @@ body {
   text-align: center;
 }
 
+.estado-procesando {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 0.88rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+.barra-rapida-chat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 12px;
+  background: #f8fafc;
+  border-top: 1px solid #e2e8f0;
+  font-size: 0.82rem;
+}
+
+.chip-remitente-fijo {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #fef3c7;
+  color: #92400e;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+
+.btn-chip-mini {
+  border: none;
+  background: rgba(146, 64, 14, 0.14);
+  color: #78350f;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-chip-mini:hover {
+  background: rgba(146, 64, 14, 0.24);
+}
+
+.toggle-auto-confirmar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #334155;
+  font-weight: 600;
+  cursor: pointer;
+  margin-left: auto;
+  user-select: none;
+}
+
+.toggle-auto-confirmar input {
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+}
+
 /* Formulario inline al pulsar Editar */
 .form-editar {
   display: flex;

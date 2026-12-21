@@ -179,6 +179,7 @@ app.get('/api/auth/estado', (req, res) => {
     autenticado: true,
     usuario: usuarioActivo,
     portalActivo: resumirPortalActivo(req.session.portalActivo),
+    remitenteFijo: req.session.remitenteFijo || null,
     defaults: {
       modoPrueba: String(process.env.MODO_PRUEBA ?? 'true').toLowerCase() !== 'false',
     },
@@ -378,6 +379,23 @@ app.post('/api/chat/reiniciar', requerirSesion, (req, res) => {
   res.json({ ok: true });
 });
 
+app.post('/api/chat/remitente-fijo', requerirSesion, (req, res) => {
+  if (!req.body || req.body.limpiar === true || !req.body.tipo_remitente) {
+    req.session.remitenteFijo = null;
+    return res.json({ ok: true, remitenteFijo: null });
+  }
+  const rem = {
+    tipo_remitente: req.body.tipo_remitente,
+    remitente_favorito: req.body.remitente_favorito || '',
+    remitente_nombre: req.body.remitente_nombre || '',
+    remitente_telefono: req.body.remitente_telefono || '',
+    remitente_direccion: req.body.remitente_direccion || '',
+    remitente_ciudad: req.body.remitente_ciudad || '',
+  };
+  req.session.remitenteFijo = rem;
+  return res.json({ ok: true, remitenteFijo: rem });
+});
+
 app.post('/api/chat', requerirSesion, async (req, res) => {
   try {
     const mensajeUsuario = typeof req.body?.mensaje === 'string' ? req.body.mensaje.trim() : '';
@@ -395,7 +413,12 @@ app.post('/api/chat', requerirSesion, async (req, res) => {
     }
 
     const empresaActiva = req.session.portalActivo?.empresa || null;
-    const resultadoIA = await analizarEnvioConIA(req.session.historialChat, empresaActiva);
+    const remitenteFijo = req.session.remitenteFijo || null;
+    const resultadoIA = await analizarEnvioConIA(
+      req.session.historialChat,
+      empresaActiva,
+      remitenteFijo
+    );
 
     // Verificar cobertura en cuanto el usuario proporcione la ciudad (incluso si faltan otros datos)
     const empresaParaCobertura = resultadoIA.datos.empresa || empresaActiva;
@@ -508,6 +531,200 @@ app.post('/api/guias/validar', requerirSesion, (req, res) => {
     }
   }
   return res.json({ ok: true, datos: validacion.datosLimpios });
+});
+
+// Trabajos de guías en segundo plano (permite confirmar sin bloquear el chat)
+const trabajosGuias = new Map();
+
+function limpiarTrabajosAntiguos() {
+  const limite = Date.now() - 2 * 60 * 60 * 1000;
+  for (const [id, trabajo] of trabajosGuias.entries()) {
+    if (trabajo.creadoEn < limite && trabajo.estado !== 'procesando') {
+      trabajosGuias.delete(id);
+    }
+  }
+}
+
+function extraerRemitenteDeDatos(datos) {
+  if (!datos || !datos.tipo_remitente) return null;
+  if (datos.tipo_remitente === 'favorito' && datos.remitente_favorito) {
+    return {
+      tipo_remitente: 'favorito',
+      remitente_favorito: datos.remitente_favorito,
+      remitente_nombre: '',
+      remitente_telefono: '',
+      remitente_direccion: '',
+      remitente_ciudad: '',
+    };
+  }
+  if (datos.tipo_remitente === 'otra_persona' && datos.remitente_nombre) {
+    return {
+      tipo_remitente: 'otra_persona',
+      remitente_favorito: '',
+      remitente_nombre: datos.remitente_nombre,
+      remitente_telefono: datos.remitente_telefono || '',
+      remitente_direccion: datos.remitente_direccion || '',
+      remitente_ciudad: datos.remitente_ciudad || '',
+    };
+  }
+  return null;
+}
+
+function hayTrabajoActivoDuplicado(ownerKey, telefono, montoCobrar) {
+  for (const trabajo of trabajosGuias.values()) {
+    if (
+      trabajo.ownerKey === ownerKey &&
+      trabajo.estado === 'procesando' &&
+      trabajo.datos.telefono === telefono &&
+      Number(trabajo.datos.monto_cobrar) === Number(montoCobrar)
+    ) {
+      return trabajo;
+    }
+  }
+  return null;
+}
+
+app.post('/api/guias/encolar', requerirSesion, (req, res) => {
+  limpiarTrabajosAntiguos();
+
+  const validacion = validarGuia(req.body);
+  if (!validacion.valido) {
+    return res.status(400).json({ ok: false, errores: validacion.errores });
+  }
+
+  const ownerKey = req.session.usuario.username;
+  const datosLimpios = validacion.datosLimpios;
+
+  const duplicado = buscarDuplicadoReciente(
+    datosLimpios.telefono,
+    datosLimpios.monto_cobrar,
+    10,
+    ownerKey
+  );
+  if (duplicado) {
+    return res.status(409).json({
+      ok: false,
+      error: `Posible duplicado detectado: ya creaste la guía ${duplicado.id} (${duplicado.estado}) con el teléfono ${datosLimpios.telefono} y monto L. ${datosLimpios.monto_cobrar} en los últimos 10 minutos.`,
+    });
+  }
+
+  const trabajoDuplicado = hayTrabajoActivoDuplicado(
+    ownerKey,
+    datosLimpios.telefono,
+    datosLimpios.monto_cobrar
+  );
+  if (trabajoDuplicado) {
+    return res.status(409).json({
+      ok: false,
+      error: `Ya hay una guía en proceso para el teléfono ${datosLimpios.telefono} con monto L. ${datosLimpios.monto_cobrar}.`,
+    });
+  }
+
+  let portalSnapshot = null;
+  if (datosLimpios.empresa === 'cargo_expreso') {
+    const portalSesion =
+      req.session.portalActivo && req.session.portalActivo.empresa === 'cargo_expreso'
+        ? req.session.portalActivo
+        : null;
+    if (!portalSesion) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Primero configura tus credenciales de Cargo Expreso en el botón "Empresa".',
+      });
+    }
+    portalSnapshot = {
+      usuario: portalSesion.usuario,
+      clave: portalSesion.clave,
+      modoPrueba: portalSesion.modoPrueba,
+    };
+  } else if (datosLimpios.empresa === 'forza') {
+    const portalSesion =
+      req.session.portalActivo && req.session.portalActivo.empresa === 'forza'
+        ? req.session.portalActivo
+        : null;
+    portalSnapshot = {
+      modoPrueba: portalSesion
+        ? portalSesion.modoPrueba !== false
+        : String(process.env.MODO_PRUEBA ?? 'true').toLowerCase() !== 'false',
+    };
+  }
+
+  // Guardamos automáticamente el último remitente usado para que las siguientes guías sean en 1 paso
+  const remitenteUsado = extraerRemitenteDeDatos(datosLimpios);
+  if (remitenteUsado) {
+    req.session.remitenteFijo = remitenteUsado;
+  }
+
+  // Reiniciamos el chat inmediatamente para que el usuario pueda pegar la siguiente guía sin esperar
+  req.session.historialChat = [];
+
+  const trabajoId = `TRB-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  const trabajo = {
+    id: trabajoId,
+    ownerKey,
+    estado: 'procesando',
+    datos: datosLimpios,
+    guia: null,
+    error: null,
+    captura: null,
+    creadoEn: Date.now(),
+  };
+  trabajosGuias.set(trabajoId, trabajo);
+
+  // Ejecución en segundo plano (Cargo Expreso corre hasta 2 en paralelo por usuario)
+  (async () => {
+    try {
+      let resultadoPortal = null;
+      if (datosLimpios.empresa === 'cargo_expreso') {
+        resultadoPortal = await cargoExpreso.crearGuia(datosLimpios, {
+          ownerKey,
+          usuario: portalSnapshot.usuario,
+          clave: portalSnapshot.clave,
+          modoPrueba: portalSnapshot.modoPrueba,
+        });
+      } else if (datosLimpios.empresa === 'forza') {
+        resultadoPortal = await forza.crearGuia(datosLimpios, {
+          ownerKey,
+          modoPrueba: portalSnapshot.modoPrueba,
+        });
+      } else {
+        resultadoPortal = { estado: 'simulada' };
+      }
+
+      const guiaGuardada = guardarGuia(datosLimpios, {
+        ...resultadoPortal,
+        propietario: ownerKey,
+      });
+      trabajo.estado = 'completado';
+      trabajo.guia = guiaGuardada;
+    } catch (error) {
+      console.error(`[${datosLimpios.empresa}][${ownerKey}] Error en trabajo ${trabajoId}:`, error.message);
+      trabajo.estado = 'error';
+      trabajo.error = error.message || 'No se pudo completar la guía en el portal.';
+      trabajo.captura = error.captura || null;
+    }
+  })();
+
+  return res.status(202).json({
+    ok: true,
+    trabajoId,
+    estado: 'procesando',
+    remitenteFijo: req.session.remitenteFijo || null,
+  });
+});
+
+app.get('/api/guias/trabajos/:id', requerirSesion, (req, res) => {
+  const trabajo = trabajosGuias.get(req.params.id);
+  if (!trabajo || trabajo.ownerKey !== req.session.usuario.username) {
+    return res.status(404).json({ error: 'Trabajo no encontrado.' });
+  }
+  return res.json({
+    id: trabajo.id,
+    estado: trabajo.estado,
+    guia: trabajo.guia,
+    error: trabajo.error,
+    captura: trabajo.captura,
+  });
 });
 
 app.post('/api/guias/confirmar', requerirSesion, async (req, res) => {
