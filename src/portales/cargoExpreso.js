@@ -15,6 +15,10 @@
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
+const {
+  verificarCoberturaLocal,
+  registrarCobertura,
+} = require('../servicios/coberturaCargoExpreso');
 
 const URL_PORTAL = 'https://portal.cargo-expreso.com/';
 const DIR_STORAGE = path.join(__dirname, '..', '..', 'storage');
@@ -528,8 +532,9 @@ async function seleccionarPobladoOracleJet(page, ciudad, contenedorId = '#poblad
     .catch(() => false);
 
   if (!encontroFila) {
+    registrarCobertura(ciudad, false, '');
     throw new Error(
-      `No se encontró coincidencia para "${ciudad}" en el desplegable de Cargo Expreso.`
+      `Cargo Expreso no tiene cobertura en "${ciudad}". Intenta enviarlo a la agencia más cercana o cambia de ciudad/empresa.`
     );
   }
 
@@ -556,6 +561,7 @@ async function seleccionarPobladoOracleJet(page, ciudad, contenedorId = '#poblad
 
     if (departamento && textoNorm.includes(ciudadNorm) && textoNorm.includes(departamento)) {
       await fila.click();
+      registrarCobertura(ciudad, true, textoFila);
       return textoFila;
     }
 
@@ -566,12 +572,132 @@ async function seleccionarPobladoOracleJet(page, ciudad, contenedorId = '#poblad
 
   if (primeraCoincidenciaParcial) {
     await primeraCoincidenciaParcial.fila.click();
+    registrarCobertura(ciudad, true, primeraCoincidenciaParcial.textoFila);
     return primeraCoincidenciaParcial.textoFila;
   }
 
+  registrarCobertura(ciudad, false, '');
   throw new Error(
-    `No se encontró coincidencia para "${ciudad}" en el desplegable de Cargo Expreso.`
+    `Cargo Expreso no tiene cobertura en "${ciudad}". Intenta enviarlo a la agencia más cercana o cambia de ciudad/empresa.`
   );
+}
+
+/**
+ * Consulta rápidamente en el desplegable ya abierto del portal si una ciudad tiene cobertura,
+ * sin alterar el formulario ni bloquear si la sesión aún no está lista.
+ */
+async function verificarCoberturaEnPortal(ownerKey, ciudad) {
+  const local = verificarCoberturaLocal(ciudad);
+  if (local.estado !== 'desconocido') {
+    return local;
+  }
+
+  const key = limpiarOwnerKey(ownerKey);
+  const sesion = sesionesPorUsuario.get(key);
+  if (!sesion || sesion.procesando || !sesion.page || sesion.page.isClosed()) {
+    return { estado: 'desconocido' };
+  }
+
+  if (sesion.promesaPreparacion) {
+    await sesion.promesaPreparacion.catch(() => {});
+  }
+
+  const page = sesion.page;
+  const contenedorPoblado = page.locator('#pobladoDestinatarioId');
+  if (!sesion.formularioLimpio || !(await contenedorPoblado.isVisible().catch(() => false))) {
+    return { estado: 'desconocido' };
+  }
+
+  sesion.procesando = true;
+  try {
+    const inputFiltro = page.locator('[id="oj-searchselect-filter-pobladoDestinatarioId|input"]');
+    const flechaDesplegable = contenedorPoblado
+      .locator('.oj-searchselect-arrow, .oj-searchselect-open-icon')
+      .first();
+
+    if (await flechaDesplegable.isVisible().catch(() => false)) {
+      await flechaDesplegable.click({ force: true });
+    } else {
+      await page.locator('[id="pobladoDestinatarioId|input"]').click({ force: true });
+    }
+
+    const filtroVisible = await inputFiltro
+      .waitFor({ state: 'visible', timeout: 2500 })
+      .then(() => true)
+      .catch(() => false);
+    if (!filtroVisible) {
+      return { estado: 'desconocido' };
+    }
+
+    const { municipio } = separarMunicipioYDepartamento(ciudad);
+    const textoBusqueda = municipio || String(ciudad || '').trim();
+    const ciudadNorm = normalizarTextoComparacion(textoBusqueda);
+
+    await inputFiltro.fill(textoBusqueda, { force: true });
+
+    const selectorFilas = [
+      '#lovDropdown_pobladoDestinatarioId tbody tr',
+      '#lovDropdown_pobladoDestinatarioId .oj-table-body-row',
+      '#lovDropdown_pobladoDestinatarioId [role="row"]',
+      '#lovDropdown_pobladoDestinatarioId [role="gridcell"]',
+      '.oj-popup tbody tr',
+      '.oj-popup .oj-table-body-row',
+    ].join(', ');
+
+    const resultado = await page
+      .waitForFunction(
+        ({ sel, buscado }) => {
+          const els = Array.from(document.querySelectorAll(sel));
+          let vioSinResultados = false;
+          for (const el of els) {
+            const rect = el.getBoundingClientRect();
+            if (rect.width === 0 || rect.height === 0) continue;
+            const txt = (el.textContent || '')
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .toLowerCase();
+            if (!txt || txt.includes('poblado/zona') || txt.includes('cargando')) continue;
+            if (txt.includes('sin resultados') || txt.includes('no hay datos')) {
+              vioSinResultados = true;
+              continue;
+            }
+            if (txt.includes(buscado)) {
+              return { encontrado: true, texto: (el.textContent || '').trim() };
+            }
+          }
+          if (vioSinResultados) {
+            return { encontrado: false, texto: '' };
+          }
+          return null;
+        },
+        { sel: selectorFilas, buscado: ciudadNorm },
+        { timeout: 4500 }
+      )
+      .then((h) => h.jsonValue())
+      .catch(() => null);
+
+    await inputFiltro.fill('', { force: true }).catch(() => {});
+    await page.keyboard.press('Escape').catch(() => {});
+
+    if (resultado && resultado.encontrado) {
+      registrarCobertura(ciudad, true, resultado.texto);
+      return { estado: 'con_cobertura', coincidencia: resultado.texto };
+    }
+    if (resultado && resultado.encontrado === false) {
+      registrarCobertura(ciudad, false, '');
+      return {
+        estado: 'sin_cobertura',
+        motivo: `Cargo Expreso no tiene cobertura en "${ciudad}".`,
+      };
+    }
+
+    return { estado: 'desconocido' };
+  } catch (_) {
+    await page.keyboard.press('Escape').catch(() => {});
+    return { estado: 'desconocido' };
+  } finally {
+    sesion.procesando = false;
+  }
 }
 
 async function llenarPrimerCampoVisible(page, selectores, valor, descripcion) {
@@ -917,6 +1043,7 @@ module.exports = {
   crearGuia,
   precalentarSesion,
   cerrarSesionUsuario,
+  verificarCoberturaEnPortal,
   convertirKgALibras,
   limpiarTelefono8Digitos,
   detectarExtensionArchivo,

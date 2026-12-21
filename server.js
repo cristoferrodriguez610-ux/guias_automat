@@ -27,6 +27,7 @@ const {
   guardarGuia,
 } = require('./src/servicios/almacenamiento');
 const usuariosService = require('./src/servicios/usuarios');
+const { verificarCoberturaLocal } = require('./src/servicios/coberturaCargoExpreso');
 const cargoExpreso = require('./src/portales/cargoExpreso');
 const forza = require('./src/portales/forza');
 
@@ -435,6 +436,38 @@ app.post('/api/chat', requerirSesion, async (req, res) => {
       });
     }
 
+    if (validacion.datosLimpios.empresa === 'cargo_expreso') {
+      let cobertura = verificarCoberturaLocal(validacion.datosLimpios.ciudad);
+      if (cobertura.estado === 'desconocido') {
+        cobertura = await cargoExpreso.verificarCoberturaEnPortal(
+          req.session.usuario.username,
+          validacion.datosLimpios.ciudad
+        );
+      }
+
+      if (cobertura.estado === 'sin_cobertura') {
+        const mensajeSinCobertura =
+          `⚠️ ${cobertura.motivo || `Cargo Expreso no tiene cobertura en "${validacion.datosLimpios.ciudad}".`}\n` +
+          'No se generará la guía para no perder tiempo. Indícame otra ciudad/agencia cercana de Cargo Expreso o cambia a Forza.';
+
+        req.session.historialChat.push({
+          role: 'assistant',
+          content: JSON.stringify({
+            ...validacion.datosLimpios,
+            ciudad: null,
+            pregunta: mensajeSinCobertura,
+          }),
+        });
+
+        return res.json({
+          tipo: 'error_validacion',
+          mensaje: mensajeSinCobertura,
+          errores: [cobertura.motivo || 'Sin cobertura en Cargo Expreso.'],
+          datos: validacion.datosLimpios,
+        });
+      }
+    }
+
     req.session.historialChat.push({
       role: 'assistant',
       content: JSON.stringify({ ...validacion.datosLimpios, pregunta: null }),
@@ -459,6 +492,15 @@ app.post('/api/guias/validar', requerirSesion, (req, res) => {
   const validacion = validarGuia(req.body);
   if (!validacion.valido) {
     return res.status(400).json({ ok: false, errores: validacion.errores });
+  }
+  if (validacion.datosLimpios.empresa === 'cargo_expreso') {
+    const cobertura = verificarCoberturaLocal(validacion.datosLimpios.ciudad);
+    if (cobertura.estado === 'sin_cobertura') {
+      return res.status(400).json({
+        ok: false,
+        errores: [cobertura.motivo || `Cargo Expreso no tiene cobertura en "${validacion.datosLimpios.ciudad}".`],
+      });
+    }
   }
   return res.json({ ok: true, datos: validacion.datosLimpios });
 });
