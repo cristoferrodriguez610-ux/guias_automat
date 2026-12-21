@@ -494,12 +494,21 @@ function separarMunicipioYDepartamento(ciudad) {
   return { municipio: textoOriginal, departamento: '' };
 }
 
-async function seleccionarPobladoOracleJet(page, ciudad, contenedorId = '#pobladoDestinatarioId') {
-  const idLimpio = contenedorId.replace(/^#/, '');
+function quitarTildes(texto) {
+  return String(texto || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+}
+
+async function abrirDesplegablePoblado(page, idLimpio) {
   const contenedorPoblado = page.locator(`#${idLimpio}`);
   await centrarElemento(contenedorPoblado);
 
   const inputFiltro = page.locator(`[id="oj-searchselect-filter-${idLimpio}|input"]`);
+  if (await inputFiltro.isVisible().catch(() => false)) {
+    return inputFiltro;
+  }
 
   const flechaDesplegable = contenedorPoblado
     .locator('.oj-searchselect-arrow, .oj-searchselect-open-icon')
@@ -520,63 +529,86 @@ async function seleccionarPobladoOracleJet(page, ciudad, contenedorId = '#poblad
     await inputFiltro.waitFor({ state: 'visible', timeout: 10000 });
   }
 
-  const { municipio, departamento } = separarMunicipioYDepartamento(ciudad);
-  const textoBusqueda = municipio || String(ciudad || '').trim();
-  const ciudadNorm = normalizarTextoComparacion(textoBusqueda);
+  return inputFiltro;
+}
 
-  await inputFiltro.fill(textoBusqueda, { force: true });
+async function buscarFilasEnDesplegable(
+  page,
+  inputFiltro,
+  selectorFilas,
+  terminoBusqueda,
+  ciudadNorm,
+  departamentoNorm,
+  timeoutMs = 7000
+) {
+  const terminoLimpio = quitarTildes(terminoBusqueda);
+  await inputFiltro.click({ force: true });
+  await inputFiltro.fill('', { force: true });
+  await inputFiltro.pressSequentially(terminoLimpio, { delay: 15 });
 
-  const selectorFilas = [
-    `#lovDropdown_${idLimpio} tbody tr`,
-    `#lovDropdown_${idLimpio} .oj-table-body-row`,
-    `#lovDropdown_${idLimpio} [role="row"]`,
-    `#lovDropdown_${idLimpio} [role="gridcell"]`,
-    '.oj-popup tbody tr',
-    '.oj-popup .oj-table-body-row',
-  ].join(', ');
-
-  const encontroFila = await page
+  // Esperamos hasta que haya al menos una fila con datos o un aviso explícito de "sin resultados"
+  const estadoCarga = await page
     .waitForFunction(
-      ({ sel, buscado }) => {
+      ({ sel, buscado, depto }) => {
         const els = Array.from(document.querySelectorAll(sel));
-        return els.some((el) => {
+        let vioSinResultados = false;
+        let vioCoincidencia = false;
+        let vioCualquierFila = false;
+
+        for (const el of els) {
           const rect = el.getBoundingClientRect();
-          if (rect.width === 0 || rect.height === 0) return false;
+          if (rect.width === 0 || rect.height === 0) continue;
           const txt = (el.textContent || '')
             .normalize('NFD')
             .replace(/[\u0300-\u036f]/g, '')
+            .trim()
             .toLowerCase();
-          if (
-            !txt ||
-            txt.includes('poblado/zona') ||
-            txt.includes('sin resultados') ||
-            txt.includes('no hay datos')
-          ) {
-            return false;
+          if (!txt || txt.includes('poblado/zona') || txt.includes('cargando')) continue;
+          if (txt.includes('sin resultados') || txt.includes('no hay datos')) {
+            vioSinResultados = true;
+            continue;
           }
-          return txt.includes(buscado);
-        });
-      },
-      { sel: selectorFilas, buscado: ciudadNorm },
-      { timeout: 10000 }
-    )
-    .then(() => true)
-    .catch(() => false);
+          vioCualquierFila = true;
+          if (txt.includes(buscado)) {
+            vioCoincidencia = true;
+            break;
+          }
+          if (depto && txt.includes(depto)) {
+            vioCualquierFila = true;
+          }
+        }
 
-  if (!encontroFila) {
-    registrarCobertura(ciudad, false, '');
-    throw new Error(
-      `Cargo Expreso no tiene cobertura en "${ciudad}". Intenta enviarlo a la agencia más cercana o cambia de ciudad/empresa.`
-    );
+        if (vioCoincidencia) return 'coincidencia';
+        if (vioSinResultados) return 'sin_resultados';
+        if (vioCualquierFila) return 'filas';
+        return null;
+      },
+      { sel: selectorFilas, buscado: ciudadNorm, depto: departamentoNorm },
+      { timeout: timeoutMs }
+    )
+    .then((h) => h.jsonValue())
+    .catch(() => 'timeout');
+
+  if (estadoCarga === 'sin_resultados') {
+    return { encontrado: false, sinResultadosExplicito: true, indice: -1, texto: '' };
+  }
+  if (estadoCarga === 'timeout') {
+    return { encontrado: false, sinResultadosExplicito: false, indice: -1, texto: '' };
   }
 
-  // Selección instantánea en un solo evaluate (evita decenas de llamadas IPC)
-  const textoSeleccionado = await page.evaluate(
+  // Si cargaron filas pero aún no coincidió (ej. búsqueda por departamento), damos 350ms extra para que Oracle JET termine de pintar
+  if (estadoCarga === 'filas') {
+    await page.waitForTimeout(350);
+  }
+
+  // Buscamos el índice exacto de la mejor fila en 1 sola llamada (sin hacer clic sintético)
+  const mejor = await page.evaluate(
     ({ sel, buscado, depto }) => {
       const els = Array.from(document.querySelectorAll(sel));
       let parcial = null;
 
-      for (const el of els) {
+      for (let i = 0; i < els.length; i++) {
+        const el = els[i];
         const rect = el.getBoundingClientRect();
         if (rect.width === 0 || rect.height === 0) continue;
 
@@ -598,31 +630,83 @@ async function seleccionarPobladoOracleJet(page, ciudad, contenedorId = '#poblad
         }
 
         if (depto && textoNorm.includes(buscado) && textoNorm.includes(depto)) {
-          el.click();
-          return textoOriginal;
+          return { indice: i, texto: textoOriginal };
         }
 
         if (!parcial && textoNorm.includes(buscado)) {
-          parcial = { el, textoOriginal };
+          parcial = { indice: i, texto: textoOriginal };
         }
       }
 
-      if (parcial) {
-        parcial.el.click();
-        return parcial.textoOriginal;
-      }
-
-      return null;
+      return parcial;
     },
-    { sel: selectorFilas, buscado: ciudadNorm, depto: departamento }
+    { sel: selectorFilas, buscado: ciudadNorm, depto: departamentoNorm }
   );
 
-  if (textoSeleccionado) {
-    registrarCobertura(ciudad, true, textoSeleccionado);
-    return textoSeleccionado;
+  if (mejor && mejor.indice >= 0) {
+    return {
+      encontrado: true,
+      sinResultadosExplicito: false,
+      indice: mejor.indice,
+      texto: mejor.texto,
+    };
   }
 
-  registrarCobertura(ciudad, false, '');
+  return { encontrado: false, sinResultadosExplicito: true, indice: -1, texto: '' };
+}
+
+async function seleccionarPobladoOracleJet(page, ciudad, contenedorId = '#pobladoDestinatarioId') {
+  const idLimpio = contenedorId.replace(/^#/, '');
+  const inputFiltro = await abrirDesplegablePoblado(page, idLimpio);
+
+  const { municipio, departamento } = separarMunicipioYDepartamento(ciudad);
+  const textoBusqueda = municipio || String(ciudad || '').trim();
+  const ciudadNorm = normalizarTextoComparacion(textoBusqueda);
+
+  const selectorFilas = [
+    `#lovDropdown_${idLimpio} tbody tr`,
+    `#lovDropdown_${idLimpio} .oj-table-body-row`,
+    `#lovDropdown_${idLimpio} [role="row"]`,
+    '.oj-popup tbody tr',
+    '.oj-popup .oj-table-body-row',
+  ].join(', ');
+
+  // Intento 1: buscar por municipio (sin tildes)
+  let resultado = await buscarFilasEnDesplegable(
+    page,
+    inputFiltro,
+    selectorFilas,
+    textoBusqueda,
+    ciudadNorm,
+    departamento,
+    8000
+  );
+
+  // Intento 2: si no salió por municipio y tenemos departamento, buscar por departamento y localizar el municipio
+  if (!resultado.encontrado && departamento && departamento !== ciudadNorm) {
+    const inputFiltro2 = await abrirDesplegablePoblado(page, idLimpio);
+    resultado = await buscarFilasEnDesplegable(
+      page,
+      inputFiltro2,
+      selectorFilas,
+      departamento,
+      ciudadNorm,
+      departamento,
+      8000
+    );
+  }
+
+  if (resultado.encontrado && resultado.indice >= 0) {
+    const filaObjetivo = page.locator(selectorFilas).nth(resultado.indice);
+    await filaObjetivo.click({ force: true });
+    registrarCobertura(ciudad, true, resultado.texto);
+    return resultado.texto;
+  }
+
+  // Solo guardamos en caché "sin_cobertura" si el portal confirmó explícitamente que no existe
+  if (resultado.sinResultadosExplicito) {
+    registrarCobertura(ciudad, false, '');
+  }
   throw new Error(
     `Cargo Expreso no tiene cobertura en "${ciudad}". Intenta enviarlo a la agencia más cercana o cambia de ciudad/empresa.`
   );
@@ -630,7 +714,7 @@ async function seleccionarPobladoOracleJet(page, ciudad, contenedorId = '#poblad
 
 /**
  * Consulta rápidamente en el desplegable ya abierto del portal si una ciudad tiene cobertura,
- * sin alterar el formulario ni bloquear si la sesión aún no está lista.
+ * usando búsqueda por municipio y respaldo por departamento sin alterar el formulario.
  */
 async function verificarCoberturaEnPortal(ownerKey, ciudad) {
   const local = verificarCoberturaLocal(ciudad);
@@ -652,87 +736,58 @@ async function verificarCoberturaEnPortal(ownerKey, ciudad) {
   }
 
   const page = pestanaLibre.page;
-  const contenedorPoblado = page.locator('#pobladoDestinatarioId');
+  const idLimpio = 'pobladoDestinatarioId';
+  const contenedorPoblado = page.locator(`#${idLimpio}`);
   if (!(await contenedorPoblado.isVisible().catch(() => false))) {
     return { estado: 'desconocido' };
   }
 
   pestanaLibre.ocupada = true;
   try {
-    const inputFiltro = page.locator('[id="oj-searchselect-filter-pobladoDestinatarioId|input"]');
-    const flechaDesplegable = contenedorPoblado
-      .locator('.oj-searchselect-arrow, .oj-searchselect-open-icon')
-      .first();
-
-    if (await flechaDesplegable.isVisible().catch(() => false)) {
-      await flechaDesplegable.click({ force: true });
-    } else {
-      await page.locator('[id="pobladoDestinatarioId|input"]').click({ force: true });
-    }
-
-    const filtroVisible = await inputFiltro
-      .waitFor({ state: 'visible', timeout: 2500 })
-      .then(() => true)
-      .catch(() => false);
-    if (!filtroVisible) {
-      return { estado: 'desconocido' };
-    }
-
-    const { municipio } = separarMunicipioYDepartamento(ciudad);
+    const inputFiltro = await abrirDesplegablePoblado(page, idLimpio);
+    const { municipio, departamento } = separarMunicipioYDepartamento(ciudad);
     const textoBusqueda = municipio || String(ciudad || '').trim();
     const ciudadNorm = normalizarTextoComparacion(textoBusqueda);
 
-    await inputFiltro.fill(textoBusqueda, { force: true });
-
     const selectorFilas = [
-      '#lovDropdown_pobladoDestinatarioId tbody tr',
-      '#lovDropdown_pobladoDestinatarioId .oj-table-body-row',
-      '#lovDropdown_pobladoDestinatarioId [role="row"]',
-      '#lovDropdown_pobladoDestinatarioId [role="gridcell"]',
+      `#lovDropdown_${idLimpio} tbody tr`,
+      `#lovDropdown_${idLimpio} .oj-table-body-row`,
+      `#lovDropdown_${idLimpio} [role="row"]`,
       '.oj-popup tbody tr',
       '.oj-popup .oj-table-body-row',
     ].join(', ');
 
-    const resultado = await page
-      .waitForFunction(
-        ({ sel, buscado }) => {
-          const els = Array.from(document.querySelectorAll(sel));
-          let vioSinResultados = false;
-          for (const el of els) {
-            const rect = el.getBoundingClientRect();
-            if (rect.width === 0 || rect.height === 0) continue;
-            const txt = (el.textContent || '')
-              .normalize('NFD')
-              .replace(/[\u0300-\u036f]/g, '')
-              .toLowerCase();
-            if (!txt || txt.includes('poblado/zona') || txt.includes('cargando')) continue;
-            if (txt.includes('sin resultados') || txt.includes('no hay datos')) {
-              vioSinResultados = true;
-              continue;
-            }
-            if (txt.includes(buscado)) {
-              return { encontrado: true, texto: (el.textContent || '').trim() };
-            }
-          }
-          if (vioSinResultados) {
-            return { encontrado: false, texto: '' };
-          }
-          return null;
-        },
-        { sel: selectorFilas, buscado: ciudadNorm },
-        { timeout: 4500 }
-      )
-      .then((h) => h.jsonValue())
-      .catch(() => null);
+    let resultado = await buscarFilasEnDesplegable(
+      page,
+      inputFiltro,
+      selectorFilas,
+      textoBusqueda,
+      ciudadNorm,
+      departamento,
+      3500
+    );
+
+    if (!resultado.encontrado && departamento && departamento !== ciudadNorm) {
+      const inputFiltro2 = await abrirDesplegablePoblado(page, idLimpio);
+      resultado = await buscarFilasEnDesplegable(
+        page,
+        inputFiltro2,
+        selectorFilas,
+        departamento,
+        ciudadNorm,
+        departamento,
+        3500
+      );
+    }
 
     await inputFiltro.fill('', { force: true }).catch(() => {});
     await page.keyboard.press('Escape').catch(() => {});
 
-    if (resultado && resultado.encontrado) {
+    if (resultado.encontrado) {
       registrarCobertura(ciudad, true, resultado.texto);
       return { estado: 'con_cobertura', coincidencia: resultado.texto };
     }
-    if (resultado && resultado.encontrado === false) {
+    if (resultado.sinResultadosExplicito) {
       registrarCobertura(ciudad, false, '');
       return {
         estado: 'sin_cobertura',

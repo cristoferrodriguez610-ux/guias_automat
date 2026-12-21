@@ -430,7 +430,7 @@ app.post('/api/chat', requerirSesion, async (req, res) => {
       if (cobertura.estado === 'desconocido') {
         cobertura = await Promise.race([
           cargoExpreso.verificarCoberturaEnPortal(req.session.usuario.username, ciudadIngresada),
-          new Promise((resolve) => setTimeout(() => resolve({ estado: 'desconocido' }), 4000)),
+          new Promise((resolve) => setTimeout(() => resolve({ estado: 'desconocido' }), 6000)),
         ]);
       }
 

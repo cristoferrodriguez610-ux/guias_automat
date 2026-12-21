@@ -11,7 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const RUTA_CACHE = path.join(__dirname, '..', '..', 'storage', 'cobertura-cargo-cache.json');
+const RUTA_CACHE = path.join(__dirname, '..', '..', 'storage', 'cobertura-cargo-cache-v2.json');
 const TTL_CACHE_MS = 7 * 24 * 60 * 60 * 1000; // 7 días
 
 // Lugares confirmados sin cobertura terrestre regular en Cargo Expreso Honduras
