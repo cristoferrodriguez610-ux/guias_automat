@@ -405,16 +405,10 @@ app.post('/api/chat', requerirSesion, async (req, res) => {
     if (empresaParaCobertura === 'cargo_expreso' && ciudadIngresada) {
       let cobertura = verificarCoberturaLocal(ciudadIngresada);
       if (cobertura.estado === 'desconocido') {
-        cobertura = await cargoExpreso.verificarCoberturaEnPortal(
-          req.session.usuario.username,
-          ciudadIngresada,
-          req.session.portalActivo?.empresa === 'cargo_expreso'
-            ? {
-                usuario: req.session.portalActivo.usuario,
-                clave: req.session.portalActivo.clave,
-              }
-            : null
-        );
+        cobertura = await Promise.race([
+          cargoExpreso.verificarCoberturaEnPortal(req.session.usuario.username, ciudadIngresada),
+          new Promise((resolve) => setTimeout(() => resolve({ estado: 'desconocido' }), 4000)),
+        ]);
       }
 
       if (cobertura.estado === 'sin_cobertura') {

@@ -586,46 +586,31 @@ async function seleccionarPobladoOracleJet(page, ciudad, contenedorId = '#poblad
  * Consulta rápidamente en el desplegable ya abierto del portal si una ciudad tiene cobertura,
  * sin alterar el formulario ni bloquear si la sesión aún no está lista.
  */
-async function verificarCoberturaEnPortal(ownerKey, ciudad, credenciales = null) {
+async function verificarCoberturaEnPortal(ownerKey, ciudad) {
   const local = verificarCoberturaLocal(ciudad);
   if (local.estado !== 'desconocido') {
     return local;
   }
 
   const key = limpiarOwnerKey(ownerKey);
-  let sesion = sesionesPorUsuario.get(key);
-  if (sesion && sesion.procesando) {
+  const sesion = sesionesPorUsuario.get(key);
+  // NUNCA abrir navegador ni hacer login durante el chat: solo consultar si el formulario ya está listo
+  if (
+    !sesion ||
+    sesion.procesando ||
+    sesion.promesaLogin ||
+    sesion.promesaPreparacion ||
+    !sesion.formularioLimpio ||
+    !sesion.page ||
+    sesion.page.isClosed()
+  ) {
     return { estado: 'desconocido' };
   }
 
-  let page = null;
-  if (credenciales && credenciales.usuario && credenciales.clave) {
-    try {
-      page = await obtenerPaginaAutenticada(key, credenciales.usuario, credenciales.clave);
-      sesion = sesionesPorUsuario.get(key);
-    } catch (_) {
-      return { estado: 'desconocido' };
-    }
-  } else if (sesion && sesion.page && !sesion.page.isClosed()) {
-    page = sesion.page;
-  } else {
-    return { estado: 'desconocido' };
-  }
-
-  if (!sesion || sesion.procesando || !page || page.isClosed()) {
-    return { estado: 'desconocido' };
-  }
-
-  if (sesion.promesaPreparacion) {
-    await sesion.promesaPreparacion.catch(() => {});
-  }
-
+  const page = sesion.page;
   const contenedorPoblado = page.locator('#pobladoDestinatarioId');
-  if (!sesion.formularioLimpio || !(await contenedorPoblado.isVisible().catch(() => false))) {
-    const abierto = await abrirFormularioNuevoEnvio(page, sesion).catch(() => false);
-    if (!abierto || !(await contenedorPoblado.isVisible().catch(() => false))) {
-      return { estado: 'desconocido' };
-    }
+  if (!(await contenedorPoblado.isVisible().catch(() => false))) {
+    return { estado: 'desconocido' };
   }
 
   sesion.procesando = true;

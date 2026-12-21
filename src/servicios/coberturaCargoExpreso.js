@@ -14,7 +14,7 @@ const path = require('path');
 const RUTA_CACHE = path.join(__dirname, '..', '..', 'storage', 'cobertura-cargo-cache.json');
 const TTL_CACHE_MS = 7 * 24 * 60 * 60 * 1000; // 7 días
 
-// Departamento de Gracias a Dios y sus 6 municipios (sin cobertura terrestre regular de Cargo Expreso)
+// Lugares confirmados sin cobertura terrestre regular en Cargo Expreso Honduras
 const SIN_COBERTURA_FIJA = [
   'gracias a dios',
   'puerto lempira',
@@ -25,6 +25,7 @@ const SIN_COBERTURA_FIJA = [
   'wampusirpi',
   'la mosquitia',
   'mosquitia',
+  'pinalejo',
 ];
 
 let cacheMemoria = null;
