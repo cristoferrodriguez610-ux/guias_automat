@@ -397,6 +397,49 @@ app.post('/api/chat', requerirSesion, async (req, res) => {
     const empresaActiva = req.session.portalActivo?.empresa || null;
     const resultadoIA = await analizarEnvioConIA(req.session.historialChat, empresaActiva);
 
+    // Verificar cobertura en cuanto el usuario proporcione la ciudad (incluso si faltan otros datos)
+    const empresaParaCobertura = resultadoIA.datos.empresa || empresaActiva;
+    const ciudadIngresada =
+      typeof resultadoIA.datos.ciudad === 'string' ? resultadoIA.datos.ciudad.trim() : '';
+
+    if (empresaParaCobertura === 'cargo_expreso' && ciudadIngresada) {
+      let cobertura = verificarCoberturaLocal(ciudadIngresada);
+      if (cobertura.estado === 'desconocido') {
+        cobertura = await cargoExpreso.verificarCoberturaEnPortal(
+          req.session.usuario.username,
+          ciudadIngresada,
+          req.session.portalActivo?.empresa === 'cargo_expreso'
+            ? {
+                usuario: req.session.portalActivo.usuario,
+                clave: req.session.portalActivo.clave,
+              }
+            : null
+        );
+      }
+
+      if (cobertura.estado === 'sin_cobertura') {
+        const mensajeSinCobertura =
+          `⚠️ ${cobertura.motivo || `Cargo Expreso no tiene cobertura en "${ciudadIngresada}".`}\n` +
+          'No se generará la guía para no perder tiempo. Indícame otra ciudad/agencia cercana de Cargo Expreso o cambia a Forza.';
+
+        req.session.historialChat.push({
+          role: 'assistant',
+          content: JSON.stringify({
+            ...resultadoIA.datos,
+            ciudad: null,
+            pregunta: mensajeSinCobertura,
+          }),
+        });
+
+        return res.json({
+          tipo: 'error_validacion',
+          mensaje: mensajeSinCobertura,
+          errores: [cobertura.motivo || 'Sin cobertura en Cargo Expreso.'],
+          datos: { ...resultadoIA.datos, ciudad: null },
+        });
+      }
+    }
+
     if (resultadoIA.camposFaltantes.length > 0) {
       const listaFaltantes = resultadoIA.camposFaltantes
         .map((campo) => NOMBRES_CAMPOS[campo] || campo)
@@ -434,38 +477,6 @@ app.post('/api/chat', requerirSesion, async (req, res) => {
         errores: validacion.errores,
         datos: resultadoIA.datos,
       });
-    }
-
-    if (validacion.datosLimpios.empresa === 'cargo_expreso') {
-      let cobertura = verificarCoberturaLocal(validacion.datosLimpios.ciudad);
-      if (cobertura.estado === 'desconocido') {
-        cobertura = await cargoExpreso.verificarCoberturaEnPortal(
-          req.session.usuario.username,
-          validacion.datosLimpios.ciudad
-        );
-      }
-
-      if (cobertura.estado === 'sin_cobertura') {
-        const mensajeSinCobertura =
-          `⚠️ ${cobertura.motivo || `Cargo Expreso no tiene cobertura en "${validacion.datosLimpios.ciudad}".`}\n` +
-          'No se generará la guía para no perder tiempo. Indícame otra ciudad/agencia cercana de Cargo Expreso o cambia a Forza.';
-
-        req.session.historialChat.push({
-          role: 'assistant',
-          content: JSON.stringify({
-            ...validacion.datosLimpios,
-            ciudad: null,
-            pregunta: mensajeSinCobertura,
-          }),
-        });
-
-        return res.json({
-          tipo: 'error_validacion',
-          mensaje: mensajeSinCobertura,
-          errores: [cobertura.motivo || 'Sin cobertura en Cargo Expreso.'],
-          datos: validacion.datosLimpios,
-        });
-      }
     }
 
     req.session.historialChat.push({

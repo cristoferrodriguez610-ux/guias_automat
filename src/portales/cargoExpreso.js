@@ -586,15 +586,33 @@ async function seleccionarPobladoOracleJet(page, ciudad, contenedorId = '#poblad
  * Consulta rápidamente en el desplegable ya abierto del portal si una ciudad tiene cobertura,
  * sin alterar el formulario ni bloquear si la sesión aún no está lista.
  */
-async function verificarCoberturaEnPortal(ownerKey, ciudad) {
+async function verificarCoberturaEnPortal(ownerKey, ciudad, credenciales = null) {
   const local = verificarCoberturaLocal(ciudad);
   if (local.estado !== 'desconocido') {
     return local;
   }
 
   const key = limpiarOwnerKey(ownerKey);
-  const sesion = sesionesPorUsuario.get(key);
-  if (!sesion || sesion.procesando || !sesion.page || sesion.page.isClosed()) {
+  let sesion = sesionesPorUsuario.get(key);
+  if (sesion && sesion.procesando) {
+    return { estado: 'desconocido' };
+  }
+
+  let page = null;
+  if (credenciales && credenciales.usuario && credenciales.clave) {
+    try {
+      page = await obtenerPaginaAutenticada(key, credenciales.usuario, credenciales.clave);
+      sesion = sesionesPorUsuario.get(key);
+    } catch (_) {
+      return { estado: 'desconocido' };
+    }
+  } else if (sesion && sesion.page && !sesion.page.isClosed()) {
+    page = sesion.page;
+  } else {
+    return { estado: 'desconocido' };
+  }
+
+  if (!sesion || sesion.procesando || !page || page.isClosed()) {
     return { estado: 'desconocido' };
   }
 
@@ -602,10 +620,12 @@ async function verificarCoberturaEnPortal(ownerKey, ciudad) {
     await sesion.promesaPreparacion.catch(() => {});
   }
 
-  const page = sesion.page;
   const contenedorPoblado = page.locator('#pobladoDestinatarioId');
   if (!sesion.formularioLimpio || !(await contenedorPoblado.isVisible().catch(() => false))) {
-    return { estado: 'desconocido' };
+    const abierto = await abrirFormularioNuevoEnvio(page, sesion).catch(() => false);
+    if (!abierto || !(await contenedorPoblado.isVisible().catch(() => false))) {
+      return { estado: 'desconocido' };
+    }
   }
 
   sesion.procesando = true;
